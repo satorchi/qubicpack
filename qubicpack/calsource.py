@@ -271,8 +271,10 @@ def calsource_info(self):
             info[dev][parm.lower()] = val.upper()
             continue
 
-        info[dev][parm.lower()] = val.lower()
-
+        try:
+            info[dev][parm.lower()] = eval(val)
+        except:
+            info[dev][parm.lower()] = val.lower()
 
     return info
 

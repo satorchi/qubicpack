@@ -113,6 +113,7 @@ class qubicfp:
         timeline_array,\
         tod,\
         plot_timeline,\
+        plot_timeline_baseline_removed,\
         plot_timeline_focalplane,\
         plot_iv,\
         plot_responsivity,\

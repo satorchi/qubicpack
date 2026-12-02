@@ -23,7 +23,7 @@ import healpy as hp
 from scipy.optimize import curve_fit
 from matplotlib import pyplot as plt
 from qubicpack.plot_fp import plot_fp
-
+from satorchipy.datefunctions import tstamp2dt
 
 colour = None
 def interpolate_azscan(az_axis,azpts,datapts,debug=False):
@@ -144,6 +144,10 @@ def make_map_no_modulation(self,
                            asic=None,
                            el_stepsize=0.3,
                            az_npts=1000,
+                           azmin=None,
+                           azmax=None,
+                           tstart=None,
+                           tend=None,
                            backforth=True,
                            tau=None,
                            hk_timeoffset=None,
@@ -155,11 +159,15 @@ def make_map_no_modulation(self,
     make a map from scan data which does not use source modulation
 
     arguments:
+         TES = TES number
+         asic = asic number
          el_stepsize = how much we moved in elevation after each azimuth scan
                        (maybe we can determine this from the elevation data)
          az_npts = interpolate the azimuth scan onto this number of points
-         asic = asic number
-         TES = TES number
+         azmin = minimum azimuth of the scan (default: determine from pointing data)
+         azmax = maximum azimuth of the scan (default: determine from pointing data)
+         tstart = start timestamp (default: beginning of dataset scan)
+         tend = end timestamp (default: end of dataset scan)
          backforth = True/False did we go back and forth in azimuth on the same elevation?
          tau = time constant (None if not applying the deconvolution)
          debug = True/False should we make a plot of the azimuth scans?
@@ -173,6 +181,10 @@ def make_map_no_modulation(self,
     TES,asic = args
     
     retval = {} # dictionary with all kinds of stuff to return
+    retval['dataset'] = self.dataset_name
+    retval['obsdate'] = self.obsdate
+    retval['asic'] = asic
+    retval['TES'] = TES
     retval['hk_timeoffset'] = hk_timeoffset
     retval['baseline'] = None
 
@@ -181,10 +193,41 @@ def make_map_no_modulation(self,
     az_raw = self.azimuth()
     position_timeaxis = self.timeaxis(datatype='position').copy()
 
+    # adjust position time axis
     if hk_timeoffset is not None:
         position_timeaxis += hk_timeoffset
     sci_timeaxis = self.timeaxis(datatype='sci',asic=asic)
+    retval['timestamp'] = sci_timeaxis
+
+    # crop beginning/end of scan
+    if tstart is None:
+        tstart = self.obsdate.timestamp()
+    if tend is None:
+        tend = self.endobs.timestamp()
+    timemask = (sci_timeaxis>=tstart) & (sci_timeaxis<=tend)
+
+    # scientific data (the TOD)
     data_raw = self.timeline(TES=TES,asic=asic)
+    retval['tod'] = data_raw
+
+    # interpolate hk data to science data
+    az = np.interp(sci_timeaxis,position_timeaxis,az_raw)
+    el = np.interp(sci_timeaxis,position_timeaxis,el_raw)
+
+    # find the mask for data within the desired azimuth range
+    if azmin is None:
+        az_min = az.min()
+    else:
+        az_min = azmin
+    if azmax is None:
+        az_max = az.max()
+    else:
+        az_max = azmax
+    azmask = (az>=az_min) & (az<=az_max)
+
+    # crop azimuth and times requested
+    scanmask = timemask & azmask
+    retval['scanmask'] = scanmask
 
     # deconvolve the time constant, if requested
     retval['tau'] = tau
@@ -198,6 +241,14 @@ def make_map_no_modulation(self,
     else:
         signal = data_raw.copy()
 
+    # mask the data to the desired azimuth range
+    signal = signal[scanmask]
+    az = az[scanmask]
+    el = el[scanmask]
+    sci_timeaxis = sci_timeaxis[scanmask]
+    retval['signal'] = signal
+    retval['timeaxis'] = sci_timeaxis
+
     # smooth is requested
     if do_baseline:
         bline = get_baseline(sci_timeaxis,signal,sigma_cut)
@@ -207,11 +258,6 @@ def make_map_no_modulation(self,
     # flip if requested
     if do_flip:
         signal = -signal
-        
-        
-    # interpolate hk data to science data
-    az = np.interp(sci_timeaxis,position_timeaxis,az_raw)
-    el = np.interp(sci_timeaxis,position_timeaxis,el_raw)
 
     # find the indexes of the elevation which are the same
     el_index_list = []
@@ -230,8 +276,6 @@ def make_map_no_modulation(self,
     
 
     # azimuth data will be interpolated to az_npts points
-    az_min = az.min()
-    az_max = az.max()
     az_range = az_max - az_min
     az_axis = az_min + np.arange(az_npts)*az_range/(az_npts-1)
 
@@ -248,8 +292,10 @@ def make_map_no_modulation(self,
         debug2 = 2
 
     for idx,el_indexes in enumerate(el_index_list):
-        el_axis[idx] = el[el_indexes].mean()
+        el_val = np.nanmean(el[el_indexes])
+        if np.isnan(el_val): continue
         if el_indexes.sum()<3:continue
+        el_axis[idx] = el_val
         azpts_full = az[el_indexes]
         az_npts_fullscan[idx] = azpts_full.size
         
@@ -294,15 +340,12 @@ def make_map_no_modulation(self,
         calstr = 'calsource OFF'
     else:
         calstr = '%.3fGHz' % calinfo['calsource']['frequency']
-    ttl = '%s %s, ASIC=%i, TES=%i' % (self.obsdate.strftime('%Y-%m-%d-%H:%M:%S'),calstr,asic,TES)
+    ttl = '%s %s, ASIC=%i, TES=%i' % (self.dataset_name,calstr,asic,TES)
     if tau is not None:
         ttl += '\nwith time constant $\\tau=%.1f$msec' % (tau*1000)
     if hk_timeoffset is not None:
         ttl += '\nobsmount time offset = %.1f msec' % (hk_timeoffset*1000)
     retval['title'] = ttl
-    retval['obsdate'] = self.obsdate
-    retval['asic'] = asic
-    retval['TES'] = TES
     retval['calinfo'] = calinfo
     retval['el stepsize'] = el_stepsize
     retval['az npts'] = az_npts
@@ -359,6 +402,7 @@ def make_all_maps(self,
     
     return mapinfo_list
 
+
 def plot_map(mapinfo,ax=None,plot_image=None,separate_figs=True,projected=True,vmin=None,vmax=None):
     '''
     plot the map using information in the mapinfo dictionary which was returned by make_map_no_modulation()
@@ -377,21 +421,29 @@ def plot_map(mapinfo,ax=None,plot_image=None,separate_figs=True,projected=True,v
     markers['combined scan'] = '+'
     markers['scan diff'] = '_'
     default_marker = '.'
-    known_image_list = list(markers.keys()) + ['az scans']
+    known_image_list = list(markers.keys())
+    #known_plot_list = known_image_list + ['az scans'] + ['tod']
+    known_plot_list = known_image_list + ['az scans']
     
     if plot_image is None or not (isinstance(plot_image,str) or isinstance(plot_image,list)):
-        image_list = known_image_list
+        plot_list = known_plot_list
     else:
         if isinstance(plot_image,str):
-            image_list = [plot_image]
+            plot_list = [plot_image]
         else:
-            image_list = plot_image
+            plot_list = plot_image
+            
+    image_list = []
+    for plot_name in plot_list:
+        if plot_name in known_image_list:
+            image_list.append(plot_name)
 
+    fig_w,fig_h = plt.rcParams['figure.figsize']
     if ax is None:
-        fig_h = plt.rcParams['figure.figsize'][1]
-        figsize = (fig_h,fig_h)
+        figsize = (fig_w,fig_w)
         new_fig = True
     else:
+        figsize = (fig_w,4*fig_w/3)
         new_fig = False
         separate_figs = False
 
@@ -413,35 +465,56 @@ def plot_map(mapinfo,ax=None,plot_image=None,separate_figs=True,projected=True,v
     image['combined scan'] = img_combined
     image['scan diff'] = img_up - img_dn
     n_images = len(image_list)
-    if new_fig and not separate_figs:
-        fig = plt.figure()
-        fig.canvas.manager.set_window_title('plt: map')
-        fig.suptitle(ttl)
+    n_plots = len(plot_list)
+    n_curve_plots = n_plots - n_images
 
-    errmsg = "Unknown image specification: %%s\n Known plots are: %s" % ', '.join(known_image_list)
-    for idx,label in enumerate(image_list):      
-        if label not in image.keys() and label!='az scans':
+    n_rows = n_curve_plots
+    if n_images>0:
+        n_rows += 1
+    print('n_rows=',n_rows)
+
+    plot_full_height = 0.88
+    plot_full_width = 0.88
+    row_gap = 0.05
+    plot_height = plot_full_height/n_rows - row_gap
+    figwidth = plot_full_height/n_images
+
+    if new_fig and not separate_figs:
+        fig = plt.figure(figsize=figsize)
+        fig.canvas.manager.set_window_title('plt: map')
+        fig.suptitle(ttl,fontsize=12)
+
+    errmsg = "Unknown image specification: %%s\n Known plots are: %s" % ', '.join(known_plot_list)
+    curve_plot_counter = 0
+    for idx,label in enumerate(plot_list):      
+        if label not in known_plot_list:
             print(errmsg % label)
             continue
 
         if label in image.keys():
+            is_image = True
             img = image[label]
+        else:
+            is_image = False
             
         filename = '%s__%s.png' % (fileprefix,label.replace(' ','-'))
         if new_fig:
             if separate_figs:
-                if label=='az scans':
-                    fig = plt.figure()
-                else:
-                    fig = plt.figure(figsize=figsize)
+                fig = plt.figure(figsize=figsize)
                 fig.canvas.manager.set_window_title('plt: map')
-                ax = fig.add_axes((.1,.1,.88,.8))
+                ax = fig.add_axes((.1,.1,plot_full_width,plot_full_height))
             else:
-                figwidth = 0.88/n_images
-                ax = fig.add_axes((.1+idx*figwidth,.1,figwidth,.8))
+                if is_image:
+                    ax = fig.add_axes((0.1+idx*figwidth,0.1,figwidth,plot_height))
+                else:
+                    curve_plot_counter += 1
+                    ax = fig.add_axes((0.1,0.1+row_gap+curve_plot_counter*plot_height,plot_full_width,plot_height))
 
         if label in image.keys():
             ax.imshow(img,extent=azel_limits,origin='upper',vmin=vmin,vmax=vmax)
+        elif label=='tod':
+            pass
+            # self.plot_timeline_baseline_removed(TES=mapinfo['TES'],asic=mapinfo['asic'],mask=scanmask,ax=ax)
         else:
             colour = []
             for elidx in range(el.size): colour.append(None)
@@ -460,12 +533,14 @@ def plot_map(mapinfo,ax=None,plot_image=None,separate_figs=True,projected=True,v
                     else:
                         curve = ax.plot(az,img[elidx,:],marker=marker,ls='none',color=colour[elidx])
                             
-        ttl = '%s\n%s' % (mapinfo['title'],label)
+        # ttl = '%s\n%s' % (mapinfo['title'],label)
+        ttl = label
         ax.text(0.5,1.01,ttl,ha='center',va='bottom',transform=ax.transAxes)
+        ax.tick_params(axis='x',labelsize=12)
         if projected:
-            ax.set_xlabel('$\\phi$ / degrees')
+            ax.set_xlabel('$\\phi$ / degrees',fontsize=10)
         else:
-            ax.set_xlabel('azimuth / degrees')
+            ax.set_xlabel('azimuth / degrees',fontsize=10)
         if idx==0 or separate_figs:
             if label=='az scans':
                 ax.set_ylabel('ADU / arbitrary units')

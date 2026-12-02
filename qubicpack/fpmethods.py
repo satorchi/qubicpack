@@ -15,10 +15,13 @@ import datetime as dt
 TZUTC = dt.timezone.utc
 from copy import copy
 
-from qubicpack.qubicasic import qubicasic
-from qubicpack.plot_fp import plot_fp
-from qubicpack.utilities import NPIXELS
-from qubicpack.pixel_translation import make_id_focalplane
+from matplotlib import pyplot as plt
+
+from .qubicasic import qubicasic
+from .plot_fp import plot_fp
+from .utilities import NPIXELS
+from .pixel_translation import make_id_focalplane
+from .mapmaking import get_baseline
 
 from satorchipy.datefunctions import tstamp2dt
 
@@ -838,6 +841,58 @@ def plot_timeline(self,TES=None,asic=None,timeaxis='pps',ax=None,fontsize=12,
     if newplot: fig.savefig(pngname,format='png',dpi=100,bbox_inches='tight')
             
     return ret
+
+def plot_timeline_baseline_removed(self,TES=None,asic=None,sigma_cut=None,mask=None,ax=None):
+    '''
+    plot the TOD together with the baseline and the baseline subtracted TOD
+    '''
+    retval = {}
+    args =self.args_ok(TES,asic)
+    if args is None:return
+    
+    TESnum,asicnum = args
+    self.printmsg('plotting timeline for asic=%i, TES=%i' % (asicnum,TESnum),verbosity=2)
+    TESstr = 'ASIC %i TES %i' % (asicnum,TESnum)
+    ttl = '%s\n%s with baseline removed' % (self.dataset_name,TESstr)
+    
+    tline = self.timeline(TES=TESnum,asic=asicnum)
+    sci_timeaxis = self.timeaxis(asic=asicnum)
+    sci_date = tstamp2dt(sci_timeaxis)
+    if mask is None:
+        signal = tline
+        taxis = sci_timeaxis
+    else:
+        signal = tline[mask]
+        taxis = sci_timeaxis[mask]
+    daxis = tstamp2dt(taxis)
+
+    bline = get_baseline(taxis,signal,sigma_cut)
+    signal_baselined = signal - bline
+    retval['baseline'] = signal_baselined
+    retval['timeaxis'] = taxis
+    retval['mask'] = mask
+    
+    if ax is None:
+        fig = plt.figure()
+        fig.canvas.manager.set_window_title('plt: baseline removed')
+        fig.suptitle(ttl)
+        ax = fig.add_axes((0.1,0.1,0.85,0.81))
+    else:
+        fig = ax.get_figure()
+
+    ax.plot(sci_date,tline,color='blue',label=TESstr)
+    ax.plot(daxis,bline,color='red',lw=4,label='baseline')
+    ax.plot(daxis,signal_baselined,color='magenta',label='%s baseline removed' % TESstr)
+
+    ax.set_xlabel('date UT')
+    ax.set_ylabel('Arbitrary Data Units')
+    ax.legend(loc='lower left')
+
+    pngname = '%s_TES%03i_ASIC%02i_timeline_baseline_removed.png' % (self.dataset_name,TESnum,asicnum)
+    retval['pngname'] = pngname
+    fig.savefig(pngname,format='png',dpi=100)
+    
+    return retval
     
 def plot_timeline_focalplane(self,xwin=True):
     '''

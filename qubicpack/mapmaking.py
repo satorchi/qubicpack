@@ -370,6 +370,7 @@ def make_all_maps(self,
                   hk_timeoffset=None,
                   debug=False,
                   do_baseline=False,
+                  sigma_cut=None,
                   do_flip=False):
     '''
     make all the maps for the focal plane and return a list of mapinfo
@@ -396,6 +397,7 @@ def make_all_maps(self,
                                               hk_timeoffset=hk_timeoffset,
                                               debug=debug,
                                               do_baseline=do_baseline,
+                                              sigma_cut=sigma_cut,
                                               do_flip=do_flip)
         mapinfo_list.append(mapinfo)
         self.mapinfo_list = mapinfo_list

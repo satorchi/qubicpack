@@ -88,11 +88,12 @@ def n_masked(self):
     return n_masked
         
 
-def ADU2I(self,ADU, offset=None, R1adjust=1.0,asic=None, flip=False):
+def ADU2I(self,ADU, offset=None, R1adjust=1.0,asic=None, flip=None):
     ''' 
     This is the magic formula to convert the measured output of the TES to current
     the voltage (ADU) returned by the TES is converted to a current in uA        
     '''
+    if flip is None: flip = False
     if self.__object_type__=='qubicfp':
         Rfb = self.Rfeedback(asic)
         if Rfb is None: return None

@@ -1561,7 +1561,7 @@ def hwp_position(self):
     hwp_pos = self.hk[hktype][key]
     return hwp_pos
 
-def assign_physical_units(self):
+def assign_physical_units(self,flip=None):
     '''
     assign Ptes, Ites, and Vtes in physical units (Watts, Amps, Volts)
     '''
@@ -1569,7 +1569,7 @@ def assign_physical_units(self):
         return True
 
     ADU = self.timeline_array()
-    self.timeline_Ites = self.ADU2I(ADU, flip=False)
+    self.timeline_Ites = self.ADU2I(ADU, flip=flip)
     self.timeline_Vtes = self.Vbias2Vtes(self.timeline_vbias,self.timeline_Ites)
     self.timeline_Ptes = self.timeline_Ites*self.timeline_Vtes
     

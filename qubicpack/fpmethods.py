@@ -657,11 +657,11 @@ def tod(self,axistype='pps',indextype='TES',units='ADU'):
 
         if unit_type=='Watt':
             if self.asic(asic).timeline_Ptes is None:
-                self.assign_physical_units()
+                self.asic(asic).assign_physical_units()
             tline_array = self.asic(asic).timeline_Ptes
         elif unit_type=='Amp':
             if self.asic(asic).timeline_Ites is None:
-                self.assign_physical_units()
+                self.asic(asic).assign_physical_units()
             tline_array = self.asic(asic).timeline_Ites
         else:            
             tline_array = self.asic(asic).timeline_array()

@@ -91,7 +91,7 @@ def n_masked(self):
 def ADU2I(self,ADU, offset=None, R1adjust=1.0,asic=None, flip=None):
     ''' 
     This is the magic formula to convert the measured output of the TES to current
-    the voltage (ADU) returned by the TES is converted to a current in uA        
+    the voltage (ADU) returned by the TES is converted to a current in Amps        
     '''
     if flip is None: flip = False
     if self.__object_type__=='qubicfp':
@@ -106,7 +106,10 @@ def ADU2I(self,ADU, offset=None, R1adjust=1.0,asic=None, flip=None):
     # since QubicStudio 3.5 (2019-01-29), and perhaps before, the masking is taken into account by QubicStudio
     # n_masked=self.n_masked()
     # I = 1e6 * (ADU / 2**7) * (q_ADC/G_FLL) * (self.nsamples - n_masked) * R1adjust
-    I = (1e6 / 2**7 * q_ADC/G_FLL * R1adjust) * ADU
+
+    # return in Amps not microAmps
+    # I = (1e6 / 2**7 * q_ADC/G_FLL * R1adjust) * ADU
+    I = (1 / 2**7 * q_ADC/G_FLL * R1adjust) * ADU
     if flip:
         I = -I
     if offset is not None:
@@ -330,12 +333,12 @@ def fitted_iv_curve(self,TES, Vbias=None):
     default behaviour: return a curve over the range of Vbias
     if Vbias is given, compute the model at that point
     '''
-    filterinfo=self.filterinfo(TES)
+    filterinfo = self.filterinfo(TES)
     if filterinfo is None:return None
 
-    offset=self.offset(TES)
+    offset = self.offset(TES)
 
-    fit=filterinfo['fit']
+    fit = filterinfo['fit']
     self.TES=TES # this is required for the "mixed" and "combined" models
 
     if Vbias is None:
@@ -696,14 +699,14 @@ def do_combinedfit(self,TES,bias,curve,Vsuper=None,Vnormal=None):
         Vsuper=Vturnover - 0.5*(Vturnover-Vmin)
     self.debugmsg('I-V do_combined_fit, using Vsuper=%.2f and Vnormal=%.2f' % (Vsuper,Vnormal))
 
-    a0=1.0
-    a1=1.0
-    b0=1.0
-    b1=1.0
-    b2=1.0
-    b3=1.0
-    c0=1.0
-    c1=1.0
+    a0=1.0e-6
+    a1=1.0e-6
+    b0=1.0e-6
+    b1=1.0e-6
+    b2=1.0e-6
+    b3=1.0e-6
+    c0=1.0e-6
+    c1=1.0e-6
     p0=[Vsuper,Vnormal,a0,a1,b0,b1,b2,b3,c0,c1]
 
     popt,pcov=curve_fit(self.model_iv_combined,bias,curve,p0=p0)
@@ -873,7 +876,7 @@ def fit_iv(self,TES,
         self.debugmsg('fit_iv:  good_start,good_end=%i,%i' % (good_start,good_end))
         npts_span=good_end-good_start
         if npts_span<11:
-            self.debugmsg('couldn\'t find a large span without jumps! Fitting the whole curve...')
+            self.debugmsg("couldn't find a large span without jumps! Fitting the whole curve...")
             good_start=0
             good_end=len(xpts)
             npts_span=npts_curve
@@ -934,10 +937,10 @@ def draw_iv(self,I,bias=None,colour='blue',axis=None,label=None):
             bias = self.bias_factor*self.vbias[0:npts]      
             plt.cla()
             axis.set_xlim([self.bias_factor*self.min_bias,self.bias_factor*self.max_bias])
-            axis.plot(bias,I,color=colour)
+            axis.plot(bias,1e6*I,color=colour)
 
             # we mark the last point to show the progressive plot
-            axis.plot(bias[-1],I[-1],color='red',marker='D',linestyle='none')
+            axis.plot(bias[-1],1e6*I[-1],color='red',marker='D',linestyle='none')
 
             # and the temperature during the acquisition
             if self.temperature is None:
@@ -950,7 +953,7 @@ def draw_iv(self,I,bias=None,colour='blue',axis=None,label=None):
             return
 
         # if bias is given, just plot it
-        axis.plot(bias,I,color=colour)
+        axis.plot(bias,1e6*I,color=colour)
         return
 
     if self.cycle_vbias:
@@ -1653,21 +1656,21 @@ def plot_ip(self,TES,xwin=True):
     '''
 
     if not self.exist_iv_data():return None
-    filterinfo=self.filterinfo(TES)
+    filterinfo = self.filterinfo(TES)
     if filterinfo is None:return None    
     
-    istart,iend=self.selected_iv_curve(TES)
+    istart,iend = self.selected_iv_curve(TES)
 
     # data
-    Ites=1e6*self.Ites(TES)[istart:iend] # uA
-    Ptes=self.Ptes(TES)[istart:iend] # pW
+    Ites = 1e6*self.Ites(TES)[istart:iend] # uA
+    Ptes = self.Ptes(TES)[istart:iend] # pW
 
     # model
-    bias,Imodel=self.fitted_iv_curve(TES)
-    Imodel=1.0e-6*Imodel[istart:iend]
-    Vmodel=self.Vbias2Vtes(bias[istart:iend],Imodel)
-    Pmodel=Imodel*Vmodel*1e12 # pW
-    Imodel*=1e6 # uA
+    bias,Imodel = self.fitted_iv_curve(TES)
+    Imodel = Imodel[istart:iend]
+    Vmodel = self.Vbias2Vtes(bias[istart:iend],Imodel)
+    Pmodel = Imodel*Vmodel*1e12 # pW
+    Imodel *= 1e6 # uA
 
     # turnover
     Pturnover=None
@@ -2533,7 +2536,7 @@ def Ites(self,TES):
     filterinfo=self.filterinfo(TES)
     if filterinfo is None:return None
     
-    Ites=self.adjusted_iv(TES)*1e-6 # Amps
+    Ites = self.adjusted_iv(TES) # Amps
     return Ites
 
 def Vtes(self,TES):
@@ -2550,10 +2553,10 @@ def Ptes(self,TES):
     '''
     return the power on the TES as a function of bias
     '''
-    filterinfo=self.filterinfo(TES)
+    filterinfo = self.filterinfo(TES)
     if filterinfo is None:return None
     
-    Ptes=self.Ites(TES)*self.Vtes(TES)*1e12 # pW
+    Ptes = self.Ites(TES)*self.Vtes(TES)*1e6 # pW
     return Ptes
 
 

@@ -87,7 +87,7 @@ def plot_ASD(self,TES=None,
     n_masked=self.n_masked()
     result['n_masked']=n_masked
 
-    current=self.ADU2I(timeline) # uA
+    current = 1e6*self.ADU2I(timeline) # uA
     timeline_npts=len(timeline)
     result['timeline_npts']=timeline_npts
     result['current'] = current

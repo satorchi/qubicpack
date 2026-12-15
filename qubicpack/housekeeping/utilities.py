@@ -204,20 +204,21 @@ def read_compressor_log(filename):
         compressorlog[key] = []
         
     for line in lines:
+        if line.find('??')>0: continue
         col = line.split(' ')
         if col[0] is None: continue
         date = str2dt(col[0]).replace(tzinfo=TZUTC)
         if date is None:continue
         tstamp = date.timestamp()
-        keyval = None
+        line_ok = False
         for item in col[1:]:
-            keyval = None
             if item.find('=')<0:continue
             keyval = item.split('=')
             key = keyval[0]
             val = float(keyval[1])
             compressorlog[key].append(val)
-        if keyval is not None:
+            line_ok = True
+        if line_ok:
             compressorlog['date'].append(date)
             compressorlog['timestamp'].append(tstamp)
 

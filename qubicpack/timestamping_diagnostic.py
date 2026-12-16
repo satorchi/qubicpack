@@ -151,7 +151,7 @@ def pps2date(pps,gps,gps_sample_offset=None,algo=2,verbosity=0):
     #############################################################################################
 
 
-    if verbosity>1:
+    if verbosity>2:
         lines = []
         lines.append('using gps sample offset: %i' % gps_sample_offset)
         lines.append('PPS type is %s' % peakinfo['pps type'])

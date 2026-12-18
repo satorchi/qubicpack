@@ -10,11 +10,6 @@ $license: GPLv3 or later, see https://www.gnu.org/licenses/gpl-3.0.txt
 
 class for the data/methods associated with the QUBIC asic (1/8th of the focal plane)
 '''
-import numpy as np
-import datetime as dt
-import sys,os,time
-
-    
 class qubicasic:
     verbosity=0 # class variable.  You can change this before instantiating an object.
     __object_type__ = 'qubicasic'
@@ -39,6 +34,17 @@ class qubicasic:
         assign_lookup_table,\
         lookup_TEStable
 
+    from .physical_units import\
+        ADU2I,\
+        flip_factor,\
+        assign_physical_units,\
+        Vtes,\
+        Ites,\
+        Ptes,\
+        Vbias2Vtes,\
+        determine_bias_modulation,\
+        bias_phase
+
 
     from .tools import\
         debugmsg,\
@@ -60,8 +66,6 @@ class qubicasic:
         get_hk,\
         gps,\
         pps,\
-        assign_physical_units,\
-        bias_phase,\
         infotext,\
         qubicstudio_filetype_truename,\
         qubicstudio_hk_truename
@@ -71,13 +75,12 @@ class qubicasic:
         wait_a_bit,\
         lut,\
         n_masked,\
-        ADU2I,\
         setup_plot_Vavg,\
         plot_Vavg,\
         plot_iv_all,\
         setup_plot_iv_multi,\
         plot_iv_multi,\
-        plot_iv_physical_layout,\
+        plot_iv_focalplane,\
         make_line,\
         filter_jumps,\
         polynomial_fit_parameters,\
@@ -94,8 +97,6 @@ class qubicasic:
         fitted_iv_curve,\
         draw_iv,\
         setup_plot_iv,\
-        adjusted_iv,\
-        Vbias2Vtes,\
         oplot_iv,\
         plot_iv,\
         responsivity_func,\
@@ -123,9 +124,6 @@ class qubicasic:
         Rn,\
         selected_iv_curve,\
         best_iv_curve,\
-        Vtes,\
-        Ites,\
-        Ptes,\
         Rn_ratio,\
         Pbias,\
         read_ADU_file,\
@@ -144,10 +142,8 @@ class qubicasic:
         timeline_timeaxis,\
         timeline_computertime,\
         timeaxis,\
-        determine_bias_modulation,\
-        timeline2adu,\
         plot_timeline,\
-        plot_timeline_physical_layout,\
+        plot_timeline_focalplane,\
         model_timeline,\
         fit_timeline
 

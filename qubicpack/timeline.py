@@ -17,10 +17,10 @@ import datetime as dt
 import matplotlib.pyplot as plt
 from scipy.optimize import curve_fit
 
-from qubicpack.utilities import TES_index, figure_window_title
-from qubicpack.pix2tes import assign_pix2tes,pix2tes,tes2pix
-from qubicpack.plot_fp import plot_fp
-from qubicpack.timestamping_diagnostic import pps2date
+from .utilities import TES_index, figure_window_title
+from .pix2tes import assign_pix2tes,pix2tes,tes2pix
+from .plot_fp import plot_fp
+from .timestamping_diagnostic import pps2date
 
 from satorchipy.datefunctions import tstamp2dt, utcfromtimestamp
 
@@ -52,14 +52,14 @@ def timeline(self,TES,timeline_index=0):
 
     timeline_index is leftover from the early days when there were multiple timelines per fits file (2017/18)
     '''
-    if not self.exist_timeline_data():return None
-    ntimelines=self.ntimelines()
+    if not self.exist_timeline_data(): return None
+    ntimelines = self.ntimelines()
     if timeline_index>=ntimelines:
         self.printmsg('ERROR! timeline index out of range.  Enter an index between 0 and %i' % (ntimelines-1))
         return None
-    TES_idx=TES_index(TES)
-    if TES_idx is None:return None
-    timeline=self.tdata[timeline_index]['TIMELINE'][TES_idx,:]
+    TES_idx = TES_index(TES)
+    if TES_idx is None: return None
+    timeline = self.tdata[timeline_index]['TIMELINE'][TES_idx,:]
     return timeline
 
 def timeline_array(self,timeline_index=0):
@@ -115,8 +115,7 @@ def timeline_computertime(self,timeline_index=None):
     '''
     return the scientific time axis given by the computer date (not the GPS)
     '''
-    if timeline_index is None\
-       and self.hk is not None\
+    if self.hk is not None\
        and 'ASIC_SUMS' in self.hk.keys()\
        and 'ComputerDate' in self.hk['ASIC_SUMS'].keys():
         
@@ -127,9 +126,7 @@ def timeline_computertime(self,timeline_index=None):
     if timeline_index is None: timeline_index = 0    
     if 'DATE-OBS' in self.tdata[timeline_index].keys():
         timeline_date = self.tdata[timeline_index]['DATE-OBS']
-        if len(timeline_date)==0: return None
-        # fix weirdness
-        t = timeline_date[0]
+        if timeline_date is None: return None
         utcoffset = t.timestamp() - utcfromtimestamp(t.timestamp()).timestamp()
         timestamps = np.array( [(t.timestamp()+utcoffset) for t in timeline_date] )
         return timestamps
@@ -312,101 +309,6 @@ def timeaxis(self,datatype=None,axistype='pps',asic=None,TES=None,gps_sample_off
     return pps_time
     
 
-def determine_bias_modulation(self,TES,timeline_index=None,timeaxis='pps'):
-    '''
-    determine the modulation of the bias voltage
-    It should be close to the "bias_frequency" which is actually the period.
-    '''
-    if not self.exist_timeline_data():return None
-    if not isinstance(timeline_index,int):timeline_index=0
-    ntimelines=self.ntimelines()
-    if timeline_index>=ntimelines:
-        self.printmsg('Please enter a timeline between 0 and %i' % (ntimelines-1))
-        return None
-
-    retval = {}
-    retval['TES'] = TES
-    retval['timeline_index'] = timeline_index
-    retval['timeaxis'] = timeaxis
-    
-    TES_idx=TES_index(TES)
-    timeline=self.timeline(TES,timeline_index)
-    timeline_npts=len(timeline)
-
-    sample_period=self.sample_period(timeline_index)
-    self.printmsg('DEBUG: calling timeline_timeaxis from determine_bias_modulation() with axistype=%s' % timeaxis, verbosity=4)
-    time_axis=self.timeline_timeaxis(timeline_index,axistype=timeaxis)
-    measured_sample_period = (time_axis[-1] - time_axis[0])/(timeline_npts-1)
-    retval['measured_sample_period'] = measured_sample_period
-    if sample_period is None:
-        sample_period = measured_sample_period
-
-    # use the bias_phase if it exists
-    bias_phase = self.bias_phase()
-    if bias_phase is not None:
-        self.printmsg('getting bias variation from the saved data',verbosity=2)
-        imin = np.argmin(bias_phase)
-        imax = np.argmax(bias_phase)
-        iperiod = 2*abs(imax-imin)
-        if imin==imax:
-            imin = 0
-            imax = timeline_npts - 1
-            iperiod = imax - imin
-        ipeak0 = min([imin,imax])
-        ipeak1 = ipeak0 + iperiod
-        peak0 = time_axis[ipeak0]
-        if ipeak1>=timeline_npts:
-            peak1 = peak0 + iperiod*measured_sample_period
-        else:
-            peak1 = time_axis[ipeak1]
-        self.bias_period = peak1-peak0
-        retval['ipeak0'] = ipeak0
-        retval['ipeak1'] = ipeak1
-        retval['peak0'] = peak0
-        retval['peak1'] = peak1
-        return retval
-
-    # the so-called frequency of the bias modulation is, in fact, the period
-    # In QubicStudio the selection of bias_frequency=99 changes the significance from frequency to period (confusing)
-    if self.bias_frequency is None:
-        period_firstguess = 92. # based on experience
-    else:
-        period_firstguess = self.bias_frequency
-        
-    bias_period_npts=int(period_firstguess/sample_period) # should we be using measured_sample_period here?
-    self.debugmsg('period npts = %i' % bias_period_npts)
-        
-    # skip the first few seconds which are often noisy
-    skip=int(3.0/sample_period)
-    self.debugmsg('looking for peaks in I-V timeline.  Skipping the first %i points.' % skip)
-    peak0_range=(skip,skip+bias_period_npts)
-    peak1_range_end=skip+2*bias_period_npts
-    if peak1_range_end>=timeline_npts:
-        peak1_range_end=timeline_npts-1
-    peak1_range=(skip+bias_period_npts,peak1_range_end)
-
-
-    # try to find the peaks, otherwise return ipeak0=0, ipeak1=timeline_npts-1
-    try:
-        ipeak0=np.argmax(timeline[peak0_range[0]:peak0_range[1]])
-        ipeak0+=peak0_range[0]
-    except:
-        ipeak0=0
-    peak0=time_axis[ipeak0]
-
-    try:
-        ipeak1=np.argmax(timeline[peak1_range[0]:peak1_range[1]])
-        ipeak1+=peak1_range[0]
-    except:
-        ipeak1=timeline_npts-1
-    peak1=time_axis[ipeak1]
-    self.bias_period = peak1-peak0
-
-    retval['ipeak0'] = ipeak0
-    retval['ipeak1'] = ipeak1
-    retval['peak0'] = peak0
-    retval['peak1'] = peak1
-    return retval
 
 def plot_timeline(self,TES,timeline_index=None,fit=False,ipeak0=None,ipeak1=None,plot_bias=True,xwin=True,timeaxis='pps',ax=None,fontsize=12):
     '''
@@ -453,8 +355,6 @@ def plot_timeline(self,TES,timeline_index=None,fit=False,ipeak0=None,ipeak1=None
     if 'BIAS_MAX' in keys:
         self.max_bias=tdata['BIAS_MAX']
 
-    biasphase = self.bias_phase()
-        
     ttl=str('QUBIC TES#%3i: %s' % (TES,self.dataset_name))
 
     if 'TES_TEMP' in keys and tdata['TES_TEMP'] is not None:
@@ -501,65 +401,32 @@ def plot_timeline(self,TES,timeline_index=None,fit=False,ipeak0=None,ipeak1=None
     TES_idx=TES_index(TES)
     timeline=self.timeline(TES,timeline_index)
     timeline_npts=len(timeline)
-
-    self.printmsg('DEBUG: calling timeline_timeaxis from plot_timeline() with axistype=%s' % timeaxis,verbosity=4)
-    time_axis=self.timeline_timeaxis(timeline_index,axistype=timeaxis)
-
-    fitparms=None
-    if fit:
-        fitparms=self.fit_timeline(TES,timeline_index,ipeak0,ipeak1)
+    
+    self.debugmsg('DEBUG: calling timeline_timeaxis from plot_timeline() with axistype=%s' % timeaxis)
+    time_axis = self.timeline_timeaxis(timeline_index,axistype=timeaxis)
+    # plot date instead of timestamp
+    time_axis_date = tstamp2dt(time_axis)
         
-
-    ipeak0=0
-    ipeak1=timeline_npts-1
-    peak0=time_axis[ipeak0]
-    peak1=time_axis[ipeak1]
-    ysine = None
+    fitparms = None
+    if plot_bias and self.timeline_vbias is None:
+        plot_bias = False
     if plot_bias:
-        if self.timeline_conversion is None:
-            self.timeline2adu(TES=TES,timeline_index=timeline_index,timeaxis=timeaxis)
+        if fit:
+            fitparms = self.fit_timeline(TES,timeline_index,ipeak0,ipeak1)        
 
-        if self.timeline_conversion is None or self.min_bias is None or self.max_bias is None:
-            plot_bias = False
-        else:    
-            ipeak0=self.timeline_conversion['ipeak0']
-            ipeak1=self.timeline_conversion['ipeak1']
-            peak0=self.timeline_conversion['peak0']
-            peak1=self.timeline_conversion['peak1']
-            shift=self.timeline_conversion['shift']
-
-        if biasphase is not None:
-            self.printmsg('DEBUG: taking ysine from QubicStudio FITS file',verbosity=4)
-            ysine = self.timeline_vbias
-            sinelabel = 'V$_\\mathrm{bias}$ from QubicStudio FITS file'
-        elif fitparms is None:
-            self.printmsg('DEBUG: taking ysine from peak to peak',verbosity=4)
-            bias_period=peak1-peak0
-            amplitude=0.5*(self.max_bias-self.min_bias)
-            offset=self.min_bias+amplitude
-            sinelabel='sine curve period=%.2f seconds\npeaks determined from TES %i' % (bias_period,self.timeline_conversion['TES'])
-            ysine=offset+amplitude*np.sin((time_axis-peak0)*2*np.pi/bias_period + 0.5*np.pi + shift*2*np.pi)
-        else:
-            self.printmsg('DEBUG: taking ysine from timeline fit to sine curve',verbosity=4)
-            bias_period=fitparms['period']
-            amplitude=fitparms['amplitude']
-            offset=fitparms['offset']
-            shift=fitparms['phaseshift']
-            if bias_period is not None and amplitude is not None:
-                sinelabel='best fit sine curve: period=%.2f seconds, amplitude=%.2f $\\mu$A' % (bias_period,amplitude)
-                ysine=self.model_timeline(time_axis,bias_period,shift,offset,amplitude)
-    if ysine is None: plot_bias = False
-        
+        ipeak0 = 0
+        ipeak1 = timeline_npts-1
+        peak0 = time_axis[ipeak0]
+        peak1 = time_axis[ipeak1]
+        ysine = None
+        peak0_date = time_axis_date[ipeak0]
+        peak1_date = time_axis_date[ipeak1]
 
     if newplot:
         fig.suptitle(ttl+'\n'+subttl,fontsize=fontsize)
     else:
         ax.text(0.5,1.0,ttl+'\n'+subttl,va='bottom',ha='center',fontsize=fontsize,transform=ax.transAxes)
 
-    # plot date instead of timestamp
-    time_axis_date = tstamp2dt(time_axis)
-    peak0_date = time_axis_date[ipeak0]
-    peak1_date = time_axis_date[ipeak1]
     
     curve1=ax.plot(time_axis_date,timeline,label='ASIC %i TES %i' % (self.asic,TES),color='blue')
 
@@ -576,8 +443,6 @@ def plot_timeline(self,TES,timeline_index=None,fit=False,ipeak0=None,ipeak1=None
     ax.set_ylim(yminmax)
     
     if plot_bias:
-        ax.plot([peak0_date,peak0_date],yminmax,color='red',label='sine curve first peak')
-        ax.plot([peak1_date,peak1_date],yminmax,color='red',label='sine curve second peak')
         if fitparms is None:
             ax_bias = ax.twinx()
             ax_bias.set_ylabel('Bias / V',rotation=270,va='bottom',fontsize=fontsize)
@@ -587,11 +452,12 @@ def plot_timeline(self,TES,timeline_index=None,fit=False,ipeak0=None,ipeak1=None
                 ax_bias.set_ylim([self.min_bias,self.max_bias])
             ax_bias.tick_params(axis='both',labelsize=fontsize)
             curve2_ax = ax_bias
+            ax.plot([peak0_date,peak0_date],yminmax,color='red',label='sine curve first peak')
+            ax.plot([peak1_date,peak1_date],yminmax,color='red',label='sine curve second peak')
         else:
             curve2_ax = ax
-        self.printmsg('DEBUG: plotting sine curve for bias: len(time_axis)=%i, len(ysine)=%i'
-                      % (len(time_axis),len(ysine)),verbosity=4)
-        curve2 = curve2_ax.plot(time_axis_date,ysine,label=sinelabel,color='green')
+        lbl = 'V$_\\mathrm{bias}$'
+        curve2 = curve2_ax.plot(time_axis_date,self.timeline_vbias,label=lbl,color='green')
         curves = curve1+curve2
     else:
         curves = curve1
@@ -613,15 +479,15 @@ def plot_timeline(self,TES,timeline_index=None,fit=False,ipeak0=None,ipeak1=None
     return retval
 
 
-def plot_timeline_physical_layout(self,
-                                  timeline_index=None,
-                                  xwin=True,
-                                  imin=None,
-                                  imax=None,
-                                  tmin=None,
-                                  tmax=None,
-                                  lutmin=None,
-                                  lutmax=None):
+def plot_timeline_focalplane(self,
+                             timeline_index=None,
+                             xwin=True,
+                             imin=None,
+                             imax=None,
+                             tmin=None,
+                             tmax=None,
+                             lutmin=None,
+                             lutmax=None):
     '''
     plot the timeline curves in thumbnails mapped to the physical location of each detector
     '''
@@ -694,115 +560,6 @@ def plot_timeline_physical_layout(self,
     plot_fp(args)
 
     return args
-
-
-def timeline2adu(self,TES=None,ipeak0=None,ipeak1=None,timeline_index=0,shift=0.0,timeaxis='pps'):
-    '''
-    transfer timeline data with I-V curves to the ADU matrix 
-    this is done so that we can directly use all the I-V methods
-    '''
-    self.printmsg('timeline2adu()',verbosity=4)
-    if not self.exist_timeline_data():return None
-    ntimelines=self.ntimelines()
-    if timeline_index>=ntimelines:
-        self.printmsg('Please enter a timeline between 0 and %i' % (ntimelines-1))
-        return None
-
-    if not isinstance(TES,int):
-        self.printmsg('Please enter a TES which is the reference for extracting the bias timeline')
-        return None
-
-    biasmod = self.determine_bias_modulation(TES,timeline_index,timeaxis=timeaxis)
-    ip0 = biasmod['ipeak0']
-    ip1 = biasmod['ipeak1']
-    peak0 = biasmod['peak0']
-    peak1 = biasmod['peak1']
-    
-    if not isinstance(ipeak0,int):ipeak0=ip0
-    if not isinstance(ipeak1,int):ipeak1=ip1
-    self.debugmsg('timeline2adu: ipeak0=%i' % ipeak0)
-    self.debugmsg('timeline2adu: ipeak1=%i' % ipeak1)
-    self.timeline_conversion={}
-    self.timeline_conversion['ipeak0']=ipeak0
-    self.timeline_conversion['ipeak1']=ipeak1
-    self.timeline_conversion['TES']=TES
-    self.timeline_conversion['timeline_index']=timeline_index
-    self.timeline_conversion['shift']=shift
-    
-    self.printmsg('DEBUG: calling timeline_timeaxis from timeline2adu() with axistype=%s' % timeaxis,verbosity=4)
-    time_axis=self.timeline_timeaxis(timeline_index,axistype=timeaxis)
-    peak0=time_axis[ipeak0]
-    if ipeak1<len(time_axis):
-        peak1=time_axis[ipeak1]
-    self.timeline_conversion['peak0']=peak0
-    self.timeline_conversion['peak1']=peak1
-    bias_period=peak1-peak0
-    self.timeline_conversion['bias_period']=bias_period
-
-
-    # find the number of bias cycles (one cycle is back to the original Vbias)
-    # one full bias_period is a return to the same bias voltage, so one period is 1 cycle
-    if bias_period==0.0:
-        ncycles = 0
-    else:
-        ncycles = int( (peak1 - peak0)/bias_period )
-    if ncycles==0:
-        # it's not down/up
-        self.nbiascycles=1
-        self.cycle_vbias=False
-    else:
-        self.nbiascycles=ncycles
-        self.cycle_vbias=True    
-
-
-    if (self.max_bias is None) or (self.min_bias is None):
-        self.printmsg('No Bias Voltage information.',verbosity=2)
-        return False
-    
-    amplitude=0.5*(self.max_bias-self.min_bias)
-    offset=self.min_bias+amplitude
-
-    # if bias phase was saved by QubicStudio then we use the vbias calculated by bias_phase()
-    biasphase = self.bias_phase()
-    if biasphase is None:
-        # the last term is if we're applying a shift in terms of period
-        ysine = offset+amplitude*np.sin((time_axis-peak0)*2*np.pi/bias_period + 0.5*np.pi + shift*2*np.pi)
-        self.printmsg('DEBUG: timeline2adu() : setting vbias to derived sine curve',verbosity=4)
-        self.vbias = ysine[ipeak0:ipeak1]
-    else:
-        self.printmsg('DEBUG: timeline2adu() : setting vbias to subset between peaks',verbosity=4)
-        self.vbias = self.timeline_vbias[ipeak0:ipeak1]
-        
-        
-    self.min_bias = np.nanmin(self.vbias)
-    self.max_bias = np.nanmax(self.vbias)
-
-    tdata = self.tdata[timeline_index]
-    keys = tdata.keys()
-    if 'BEG-OBS' in keys:
-        self.obsdate=tdata['BEG-OBS']
-    else:
-        self.obsdate=tdata['DATE-OBS']
-    if 'TES_TEMP' in keys:
-        self.temperature=tdata['TES_TEMP']
-    else:
-        self.temperature=None
-
-    if 'R_FEEDBK' in keys:
-        self.Rfeedback = tdata['R_FEEDBK']
-        
-    if 'NSAMPLES' in keys:
-        self.nsamples = tdata['NSAMPLES']
-        
-        
-    npts=len(self.vbias)
-    self.adu=np.empty((self.NPIXELS,npts))
-    for idx in range(self.NPIXELS):
-        TES=idx+1
-        self.adu[idx,:]=self.timeline(TES,timeline_index)[ipeak0:ipeak1]
-        
-
-    return True
 
 
 def model_timeline(self,t,period,phaseshift,offset,amplitude):

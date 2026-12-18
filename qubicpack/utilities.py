@@ -69,14 +69,17 @@ def TES_index(TES):
     '''
     return the index (counting from 0) given the TES number (counting from 1)
     '''
-    if TES == 0: # return quietly.  This is used in make_id_focalplane()
+    if TES == 0: # return quietly.  This is used in make_id_focalplane() ... 2026-12-13 14:28:48  Is it really?
         return -1
+
+    if TES is None:
+        return None
 
     if TES>NPIXELS or TES<=0:
         print('TES should have a value between 1 and %i: %i' % (NPIXELS,TES))
         return None
     
-    TES_idx=TES-1
+    TES_idx = TES-1
     return TES_idx
 
 def ASIC_index(asic):

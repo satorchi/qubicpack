@@ -119,6 +119,7 @@ class qubicfp:
         plot_responsivity,\
         plot_iv_focalplane,\
         filter_iv_all,\
+        save_iv_filter,\
         ngood,\
         is_good,\
         make_iv_tex_report,\
@@ -127,7 +128,7 @@ class qubicfp:
     from .pixel_translation import\
         qsIndexes_within_TESorder
 
-    from .iv import\
+    from .physical_units import\
         ADU2I
 
     from .quicklook import\

@@ -1208,7 +1208,7 @@ def RawMask(self,asic=None):
         asic = self.asic
 
     if asic is None:
-        self.printmsg('Please enter a valid ASIC.')
+        self.printmsg('RawMask(): Please enter a valid ASIC.')
         return None
     
     hktype = 'CONF_ASIC%i' % asic
@@ -1560,65 +1560,6 @@ def hwp_position(self):
 
     hwp_pos = self.hk[hktype][key]
     return hwp_pos
-
-def assign_physical_units(self,flip=None):
-    '''
-    assign Ptes, Ites, and Vtes in physical units (Watts, Amps, Volts)
-    '''
-    if self.timeline_Ptes is not None and self.timeline_Ites is not None and self.timeline_Vtes is not None:
-        return True
-
-    ADU = self.timeline_array()
-    self.timeline_Ites = self.ADU2I(ADU, flip=flip)
-    self.timeline_Vtes = self.Vbias2Vtes(self.timeline_vbias,self.timeline_Ites)
-    self.timeline_Ptes = self.timeline_Ites*self.timeline_Vtes
-    
-    return True
-
-def bias_phase(self):
-    '''
-    return the bias voltage phase when in Sine mode
-    '''
-    self.printmsg('DEBUG: call to bias_phase()',verbosity=4)
-
-    hktype = 'ASIC_SUMS'
-    
-    if hktype not in self.hk.keys():
-        self.printmsg('No scientific housekeeping data!')
-        return None
-
-    sinekey = 'TES Sinus phase'
-    if sinekey not in self.hk[hktype].keys():
-        self.printmsg('No bias sine data!')
-        return None
-
-    # convert uint to +/- float, and normalize to amplitude +/- 1
-    sineraw = self.hk[hktype][sinekey]
-    if len(sineraw)==0:
-        self.printmsg('bias sine data is empty!')
-        return None
-        
-    if max(sineraw)==0: return None
-    sinephase = np.array(sineraw,dtype=np.float64)
-    idx_neg = np.where(sineraw > 32767)
-    sinephase[idx_neg] -= 65536.0
-    norm = max(abs(sinephase.max()),abs(sinephase.min()))
-    sinephase = sinephase/norm
-
-    # assign the vbias, Ites, Vtes, and Ptes for the timeline
-    # For historical reasons, we prefix these with "timeline_"
-    # so as not to confuse with vbias etc used in the I-V analysis
-    # e.g. vbias for the I-V curve is a subset of the full timeline
-    # The history is that the I-V stuff was done first
-    if self.max_bias is not None and self.min_bias is not None:
-        amplitude = 0.5*(self.max_bias - self.min_bias)
-        offset = self.min_bias + amplitude
-        self.printmsg('DEBUG: bias_phase() : scaling vbias to max/min bias',verbosity=4)
-        self.timeline_vbias = amplitude*sinephase + offset
-
-        #2026-10-19 11:47:41 removing assigning physical units which is called only if required
-    
-    return sinephase
 
 def FLL_State(self):
     '''

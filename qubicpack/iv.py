@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """
 $Id: iv.py
 
@@ -15,40 +14,60 @@ methods to plot and analyse I-V curves
 """
 import numpy as np
 import sys,os,time
+from copy import copy
 import datetime as dt
 import matplotlib.pyplot as plt
 from glob import glob
-import math
 import pickle
 from scipy.optimize import curve_fit
-#from PIL import Image
+from satorchipy.utilities import make_errmsg
 
-from qubicpack.utilities import TES_index, figure_window_title
-from qubicpack.pix2tes import assign_pix2tes,pix2tes,tes2pix
-from qubicpack.plot_fp import plot_fp
+from .utilities import TES_index, figure_window_title
+from .pix2tes import assign_pix2tes,pix2tes,tes2pix
+from .plot_fp import plot_fp
 
 def exist_iv_data(self):
     '''
     check if we have I-V data
-    '''    
-    if not isinstance(self.adu,np.ndarray):
-        # try to convert timeline data to I-V data
-        if not self.exist_timeline_data():
-            self.printmsg('No Data!',verbosity=2)
-            return False
-
-        self.timeline2adu(1)
-        if not isinstance(self.adu,np.ndarray):
-            self.printmsg('No I-V data!',verbosity=2)
-            return False
-
-    if not isinstance(self.vbias,np.ndarray):
-        self.printmsg('No bias data!',verbosity=2)
+    '''
+    if not self.exist_timeline_data():
+        self.printmsg('No Data!',verbosity=2)
         return False
 
-    if self.vbias.shape[0]!=self.adu.shape[1]:
-        self.printmsg("I and V don't match! npts V = %i, npts I = %i" % (self.vbias.shape[0],self.adu.shape[1]))
+    epsilon = np.abs(self.max_bias - self.min_bias)
+    if epsilon < 0.01:
+        self.printmsg('Stable bias:  No I-V data!')
         return False
+
+    biasphase = self.determine_bias_modulation()
+    if 'iperiod' not in biasphase.keys() or biasphase['iperiod']<1:
+        self.printmsg('Insufficient data:  No I-V data! iperiod=%s' % iperiod)
+        return False
+
+    #### LEGACY: if we want to use data from 2017/2018 ##########################################################
+    # try to convert timeline data to I-V data
+    # if not isinstance(self.adu,np.ndarray):
+    #     self.timeline2adu()        
+    # if not isinstance(self.adu,np.ndarray):
+    #     self.printmsg('No I-V data!',verbosity=2)
+    #     return False
+    # if self.vbias.shape[0]!=self.adu.shape[1]:
+    #     self.printmsg("I and V don't match! npts V = %i, npts I = %i" % (self.vbias.shape[0],self.adu.shape[1]))
+    #     return False
+    ##############################################################################################################
+
+
+
+    ####### extra testing, probably unnecessary ##########
+    # self.assign_physical_units(use_iv_filter=False)
+    # if not isinstance(self.timeline_vbias,np.ndarray):
+    #     self.printmsg('No bias data!',verbosity=2)
+    #     return False
+
+    # if self.timeline_vbias.shape[0]!=self.timeline_array().shape[1]:
+    #     self.printmsg("I and V don't match! npts V = %i, npts I = %i" % (self.vbias.shape[0],self.adu.shape[1]))
+    #     return False
+    
     return True
 
 def wait_a_bit(self,pausetime=None):
@@ -87,39 +106,10 @@ def n_masked(self):
             val = val >> 1
     return n_masked
         
-
-def ADU2I(self,ADU, offset=None, R1adjust=1.0,asic=None, flip=None):
-    ''' 
-    This is the magic formula to convert the measured output of the TES to current
-    the voltage (ADU) returned by the TES is converted to a current in Amps        
-    '''
-    if flip is None: flip = False
-    if self.__object_type__=='qubicfp':
-        Rfb = self.Rfeedback(asic)
-        if Rfb is None: return None
-    else:
-        Rfb = self.Rfeedback
-    
-    q_ADC = 20./(2**16-1)
-    G_FLL = (10.4 / 0.2) * Rfb
-
-    # since QubicStudio 3.5 (2019-01-29), and perhaps before, the masking is taken into account by QubicStudio
-    # n_masked=self.n_masked()
-    # I = 1e6 * (ADU / 2**7) * (q_ADC/G_FLL) * (self.nsamples - n_masked) * R1adjust
-
-    # return in Amps not microAmps
-    # I = (1e6 / 2**7 * q_ADC/G_FLL * R1adjust) * ADU
-    I = (1 / 2**7 * q_ADC/G_FLL * R1adjust) * ADU
-    if flip:
-        I = -I
-    if offset is not None:
-        I += offset
-    return I
-
 def setup_plot_Vavg(self,axes=None):
-    ttl=str('Average Current per TES with different Vbias')
+    ttl = str('Average Current per TES with different Vbias')
     plt.ion()
-    fig=plt.figure()
+    fig = plt.figure()
     figure_window_title(fig,ttl)
     fig.suptitle(ttl,fontsize=16)
     if isinstance(axes,list) or isinstance(axes,np.ndarray): plt.axis(axes)
@@ -164,7 +154,7 @@ def plot_iv_all(self,selection=None,xwin=True):
     fig=plt.figure()
     if xwin: figure_window_title(fig,ttl)
     fig.suptitle(ttl+'\n'+subttl,fontsize=16)
-    plt.xlabel('Bias Voltage  /  V')
+    plt.xlabel('TES Voltage  /  V')
     plt.ylabel('Current  /  $\\mu$A')
 
     offset=[]
@@ -175,15 +165,14 @@ def plot_iv_all(self,selection=None,xwin=True):
 
         if (not isinstance(selection,list)) or (selection[TES_idx]):
             istart,iend = self.selected_iv_curve(TES)
-            Iadjusted = self.adjusted_iv(TES)[istart:iend]
+            Ites = self.Ites(TES)[istart:iend]
             bias = vbias[istart:iend]
             if colour_idx >= ncolours:colour_idx = 0
-            plt.plot(bias,Iadjusted,color=self.colours[colour_idx])
+            plt.plot(bias,Ites,color=self.colours[colour_idx])
             colour_idx += 1
 
-    pngname=str('TES_IV_array-%s_ASIC%i_all_%s.png' % (self.detector_name,self.asic,self.obsdate.strftime('%Y%m%dT%H%M%SUTC')))
-    pngname_fullpath=self.output_filename(pngname)
-    if isinstance(pngname_fullpath,str): plt.savefig(pngname_fullpath,format='png',dpi=100,bbox_inches='tight')
+    pngname = 'TES_IV_array-%s_ASIC%i_all_%s.png' % (self.detector_name,self.asic,self.obsdate.strftime('%Y%m%dT%H%M%SUTC'))
+    plt.savefig(pngname,format='png')
     if xwin: plt.show()
     else: plt.close('all')
     return fig
@@ -201,7 +190,7 @@ def setup_plot_iv_multi(self,nrows=16,ncols=8,xwin=True):
     fig,axes = plt.subplots(nrows,ncols,sharex=True,sharey=False)
     if xwin: figure_window_title(fig,ttl)
     fig.suptitle(ttl,fontsize=16)
-    plt.xlabel('Bias Voltage  /  V')
+    plt.xlabel('TES Voltage  /  V')
     plt.ylabel('Current  /  $\\mu$A')
     return fig,axes
 
@@ -212,23 +201,29 @@ def plot_iv_multi(self, xwin=True):
     if present, a label will be shown on each curve indicating 
     whether that TES is considered good or not
     '''
-    ngood=self.ngood()
-    nrows=16
-    ncols=8
-    fig,axes=self.setup_plot_iv_multi(nrows,ncols,xwin)
+    if not self.exist_iv_data():return None
+    retval = {}
+    ngood = self.ngood()
+    nrows = 16
+    ncols = 8
+    fig,axes = self.setup_plot_iv_multi(nrows,ncols,xwin)
+    retval['fig'] = fig
     
-    TES_idx=0
+    TES_idx = 0
     for row in range(nrows):
         for col in range(ncols):
-            TES=TES_idx+1
+            TES = TES_idx+1
             
             axes[row,col].get_xaxis().set_visible(False)
             axes[row,col].get_yaxis().set_visible(False)
 
-            Iadjusted=self.adjusted_iv(TES)
-            self.draw_iv(Iadjusted,colour='blue',axis=axes[row,col])
-            text_y=min(Iadjusted)
-            axes[row,col].text(self.bias_factor*self.max_bias,text_y,str('%i' % (TES_idx+1)),va='bottom',ha='right',color='black')
+            istart,iend = self.selected_iv_curve(TES)
+            Ites = self.Ites(TES)[istart:iend]
+            Vtes = self.Vtes(TES)[istart:iend]
+            self.draw_iv(Ites,Vtes,colour='blue',axis=axes[row,col])
+            text_x = max(Vtes)
+            text_y = min(Ites)
+            axes[row,col].text(text_x,text_y,str('%i' % (TES_idx+1)),va='bottom',ha='right',color='black')
 
             if (not self.is_good_iv() is None)\
                and (not self.is_good_iv()[TES_idx]):
@@ -236,15 +231,15 @@ def plot_iv_multi(self, xwin=True):
 
             TES_idx+=1
 
-    pngname=str('TES_IV_array-%s_ASIC%i_thumbnail_%s.png' % (self.detector_name,self.asic,self.obsdate.strftime('%Y%m%dT%H%M%SUTC')))
-    pngname_fullpath=self.output_filename(pngname)
-    if isinstance(pngname_fullpath,str): plt.savefig(pngname_fullpath,format='png',dpi=100,bbox_inches='tight')
+    pngname = 'TES_IV_array-%s_ASIC%i_thumbnail_%s.png' % (self.detector_name,self.asic,self.obsdate.strftime('%Y%m%dT%H%M%SUTC'))
+    retval['pngname'] = pngname
+    plt.savefig(pngname,format='png')
     if xwin: plt.show()
     else: plt.close('all')
     
-    return fig
+    return retval
 
-def plot_iv_physical_layout(self,xwin=True):
+def plot_iv_focalplane(self,xwin=True):
     '''
     plot the I-V curves in thumbnails mapped to the physical location of each detector
     '''
@@ -258,11 +253,11 @@ def plot_iv_physical_layout(self,xwin=True):
     subttl_list.append(self.infotext())
     args['obsdate'] = self.obsdate
 
-    bias,adu = self.best_iv_curve()
+    Vtes,adu = self.best_iv_curve()
     args[key] = adu
 
     keyx = '%s x-axis' % key
-    args[keyx] = bias
+    args[keyx] = Vtes
 
     keygood = '%s good' % key
     args[keygood] = self.is_good_iv()
@@ -276,9 +271,8 @@ def plot_iv_physical_layout(self,xwin=True):
                            (self.NPIXELS-ngood,100.0*ngood/self.NPIXELS))
     args['subtitle'] = '\n'.join(subttl_list)
     
-    pngname='TES_IV_array-%s_ASIC%i_%s.png' % (self.detector_name,self.asic,self.obsdate.strftime('%Y%m%dT%H%M%SUTC'))
-    pngname_fullpath=self.output_filename(pngname)
-    args['pngname'] = pngname_fullpath
+    pngname = 'TES_IV_array-%s_ASIC%i_%s.png' % (self.detector_name,self.asic,self.obsdate.strftime('%Y%m%dT%H%M%SUTC'))
+    args['pngname'] = pngname
 
     plot_fp(args)
     return args
@@ -300,38 +294,44 @@ def make_line(self,pt1,pt2,xmin,xmax):
 
 def draw_tangent(self,TES):
     '''
-    make a tangent line of the I-V curve fit at the maximum bias
+    make a tangent line of the I-V curve fit at the maximum Vtes with the slope of "R1"
     '''
-    R1=self.R1(TES)
+    filterinfo = self.filterinfo(TES)
+    if filterinfo is None: return None,None
+    if 'fit' not in filterinfo.keys(): return None,None
+    fitinfo = filterinfo['fit']
+        
+    R1 = self.R1(TES)
     if R1 is None: return None,None
-
-    offset=self.offset(TES)
-    
     # tangent is determined by the fit
-    slope=1/R1
+    slope = 1/R1
 
-    Iinfinity=self.Vinfinity
-    # The line is described by: y=slope*x + I0 + offset
-    I0=Iinfinity - slope*self.Vinfinity - offset
+    # use the selected curve end points
+    istart = fitinfo['istart'] + fitinfo['npts_curve']*fitinfo['curve index']
+    iend = istart + fitinfo['npts_curve']
+    imax = np.argmax(self.Vtes(TES)[istart:iend])
+    
+    Iend = self.Ites(TES)[istart+imax]
+    Vend = self.Vtes(TES)[istart+imax]
+                    
+    Iinfinity = self.Vinfinity
+    # The line is described by: y = slope*x + I0 + offset
+    #I0 = Iinfinity - slope*self.Vinfinity - offset
+    
+    # The line is described by: I = slope*V + I0
+    I0 = Iend - slope*Vend
 
-    V1=self.bias_factor*self.max_bias
-    I1=slope*V1 + I0 + offset
-
-    #V2=self.bias_factor*self.min_bias
-    V2=0.0
-    I2=slope*V2 + I0 + offset
-
-    xpts=[V2,V1]
-    ypts=[I2,I1]
+    xpts = [0.0,Vend]
+    ypts = [I0,Iend]
     plt.plot(xpts,ypts,linestyle='dashed',color='green',label='model normal region')
     
     return I0
 
-def fitted_iv_curve(self,TES, Vbias=None):
+def fitted_iv_curve(self,TES, Vtes=None):
     '''
     make a curve from the fit parameters
-    default behaviour: return a curve over the range of Vbias
-    if Vbias is given, compute the model at that point
+    default behaviour: return a curve over the range of Vtes
+    if Vtes is given, compute the model at that point
     '''
     filterinfo = self.filterinfo(TES)
     if filterinfo is None:return None
@@ -339,24 +339,25 @@ def fitted_iv_curve(self,TES, Vbias=None):
     offset = self.offset(TES)
 
     fit = filterinfo['fit']
-    self.TES=TES # this is required for the "mixed" and "combined" models
+    self.TES = TES # this is required for the "mixed" and "combined" models
+    TESidx = TES - 1
 
-    if Vbias is None:
+    if Vtes is None:
         istart,iend = self.selected_iv_curve(TES)
-        bias = self.bias_factor*self.vbias[istart:iend]
-    else:
-        bias = Vbias
+        Vtes = self.timeline_Vtes[TESidx,istart:iend]
 
     # polynomial fit
     if 'fitfunction' not in fit.keys() or fit['fitfunction'].upper()=='POLYNOMIAL':
         func = np.poly1d(fit['fitinfo'][0]) + offset
-        f = func(bias)
-        return bias,f
+        #func = np.poly1d(fit['fitinfo'][0])
+        f = func(Vtes)
+        return Vtes,f
 
     # combined polynomial fit
     Vsuper,Vnormal,a0,a1,b0,b1,b2,b3,c0,c1 = fit['fitinfo'][0]
-    f = self.model_iv_combined(bias,Vsuper,Vnormal,a0,a1,b0,b1,b2,b3,c0,c1) + offset
-    return bias,f
+    f = self.model_iv_combined(Vtes,Vsuper,Vnormal,a0,a1,b0,b1,b2,b3,c0,c1) + offset
+    #f = self.model_iv_combined(Vtes,Vsuper,Vnormal,a0,a1,b0,b1,b2,b3,c0,c1)
+    return Vtes,f
 
 def filter_jumps(self,I,jumplimit=2.0):
     '''
@@ -426,70 +427,75 @@ def polynomial_fit_parameters(self,fit):
     TES_idx = TES_index(TES)
     R1adjust = self.R1adjust(TES)
     flip = fit['flip']
-    I = self.ADU2I(self.adu[TES_idx,:],R1adjust=R1adjust,flip=flip)
+    I = self.Ites(TES,flip=flip)
     npts=len(I)
+
+    # 2026-12-09 14:08:21 use Vtes instead of vbias
+    Vtes = self.Vtes(TES,flip=flip)
+    Vtes_min = Vtes.min()
+    Vtes_max = Vtes.max()
 
     # Vinfinity is the virtual point where we calculate the offset
     
     # the coefficients of the polynomial fit
     if fit['fitfunction'].upper()=='POLYNOMIAL':
         # one polynomial was used for the entire I-V curve
-        a3=fit['fitinfo'][0][0]
-        a2=fit['fitinfo'][0][1]
-        a1=fit['fitinfo'][0][2]
-        a0=fit['fitinfo'][0][3]
+        a3 = fit['fitinfo'][0][0]
+        a2 = fit['fitinfo'][0][1]
+        a1 = fit['fitinfo'][0][2]
+        a0 = fit['fitinfo'][0][3]
     else:
         # the polynomial fit is only for the "mixed" region
-        a0=fit['fitinfo'][0][4]
-        a1=fit['fitinfo'][0][5]
-        a2=fit['fitinfo'][0][6]
-        a3=fit['fitinfo'][0][7]
+        a0 = fit['fitinfo'][0][4]
+        a1 = fit['fitinfo'][0][5]
+        a2 = fit['fitinfo'][0][6]
+        a3 = fit['fitinfo'][0][7]
 
 
     # find turning where polynomial tangent is zero (i.e. first derivative is zero)
-    t1=-a2/(3*a3)
-    discriminant=a2**2 - 3*a1*a3
+    t1 = -a2/(3*a3)
+    discriminant = a2**2 - 3*a1*a3
     if discriminant<0.0:
-        fit['turning']=[None,None]
-        fit['concavity']=[None,None]
-        fit['turnover']=None
-        fit['Iturnover']=None
-        fit['inflection']=None
+        fit['turning'] = [None,None]
+        fit['concavity'] = [None,None]
+        fit['turnover'] = None
+        fit['Iturnover'] = None
+        fit['inflection'] = None
 
     else:
-        t2=np.sqrt(discriminant)/(3*a3)
-        x0_0=t1+t2
-        x0_1=t1-t2
-        fit['turning']=[x0_0,x0_1]
+        t2 = np.sqrt(discriminant)/(3*a3)
+        x0_0 = t1+t2
+        x0_1 = t1-t2
+        fit['turning'] = [x0_0,x0_1]
 
         # check the concavity of the turning: up or down (+ve is up)
-        fit['concavity']=[2*a2 + 6*a3*x0_0, 2*a2 + 6*a3*x0_1]
+        fit['concavity'] = [2*a2 + 6*a3*x0_0, 2*a2 + 6*a3*x0_1]
 
         
     # check if we have a valid turnover point within the range
-    found_turnover=False
-    idx=0
+    found_turnover = False
+    idx = 0
     for V0 in fit['turning']:
-        concavity=fit['concavity'][idx]
+        concavity = fit['concavity'][idx]
         if not V0 is None:
             if (not concavity is None) and concavity>0:
-                found_turnover=True
-                fit['turnover']=V0
+                found_turnover = True
+                fit['turnover'] = V0
         idx+=1
         
     if not found_turnover:
-        fit['turnover']=None
-        fit['Iturnover']=None
+        fit['turnover'] = None
+        fit['Iturnover'] = None
 
-    n_turnings_within_range=0
+    n_turnings_within_range = 0
     for V0 in fit['turning']:
-        if (not V0 is None) and V0>self.bias_factor*self.min_bias and V0<self.bias_factor*self.max_bias:
+        if (not V0 is None) and V0>Vtes_min and V0<Vtes_max:
             n_turnings_within_range+=1     
-    fit['turnings within range']=n_turnings_within_range
+    fit['turnings within range'] = n_turnings_within_range
 
     # find the inflection point between the turning points
-    inflection_V=-a2/(3*a3)
-    fit['inflection']=inflection_V
+    inflection_V = -a2/(3*a3)
+    fit['inflection'] = inflection_V
 
     # if we're using the combined fit, then we can exit now
     if fit['fitfunction'].upper()=='COMBINED':return fit
@@ -503,14 +509,14 @@ def polynomial_fit_parameters(self,fit):
     # if the inflection is between the turnover and the max bias,
     # then we fit a straight line to the final points
     # instead of using the fit all the way through
-    if fit['Vnormal'] is not None and (inflection_V<self.bias_factor*self.max_bias):
+    if fit['Vnormal'] is not None and (inflection_V<Vtes_max):
         # find the corresponding points to fit
-        istart=fit['curve index']*fit['npts_curve']
-        iend=istart+fit['npts_curve']
-        xpts=self.bias_factor*self.vbias[istart:iend]
-        gotit=False
-        dv=xpts[1]-xpts[0]
-        idx=0
+        istart = fit['istart'] + fit['curve index']*fit['npts_curve']
+        iend = istart+fit['npts_curve']
+        xpts = Vtes[istart:iend]
+        gotit = False
+        dv = xpts[1]-xpts[0]
+        idx = 0
         while not gotit and idx<fit['npts_curve']:
             if (dv>0.0 and xpts[idx]>=inflection_V)\
                or (dv<0.0 and xpts[idx]<=inflection_V): 
@@ -519,42 +525,47 @@ def polynomial_fit_parameters(self,fit):
 
         idx-=1
         if (dv>0.0):
-            ibeg=istart+idx
-            istop=iend
+            ibeg = istart+idx
+            istop = iend
         else:
-            ibeg=istart
-            istop=istart+idx+1
+            ibeg = istart
+            istop = istart+idx+1
 
-        xpts=self.bias_factor*self.vbias[ibeg:istop]
-        ypts=I[ibeg:istop]
-        fit['linefit xpts']=xpts
-        fit['linefit ypts']=ypts
+        xpts = Vtes[ibeg:istop]
+        ypts = I[ibeg:istop]
+        fit['linefit xpts'] = xpts
+        fit['linefit ypts'] = ypts
         self.debugmsg('polynomial_fit_parameters(%i): ibeg=%i, istop=%i' % (TES,ibeg,istop))
-        linefit=np.polyfit(xpts,ypts,1,full=True)
-        slope=linefit[0][0]
-        b=linefit[0][1]
+        linefit = np.polyfit(xpts,ypts,1,full=True)
+        slope = linefit[0][0]
+        b = linefit[0][1]
         if abs(slope)>self.zero:
-            R1=1/slope
+            R1 = 1/slope
         else:
-            R1=1/self.zero
+            R1 = 1/self.zero
         # offset forces the line to have I(max_bias)=max_bias (i.e. R=1 Ohm)
-        Imax=slope*self.Vinfinity + b
-        offset=self.Vinfinity-Imax
-        fit['R1']=R1
+        Imax = slope*self.Vinfinity + b
+        offset = self.Vinfinity-Imax
+        fit['R1'] = R1
         self.debugmsg('polynomial_fit_parameters (2): setting R1 to %.3f' % R1)
-        fit['offset']=offset
+        fit['offset'] = offset
 
         # get the current, according to the model, at the region transitions: Vsuper, Vnormal
-        Vsuper=fit['Vsuper']
+        Vsuper = fit['Vsuper']
         if Vsuper is not None:
-            fit['Isuper']=a0 + a1*Vsuper + a2*Vsuper**2 + a3*Vsuper**3 + offset
-        Vnormal=fit['Vnormal']
+            # fit['Isuper'] = a0 + a1*Vsuper + a2*Vsuper**2 + a3*Vsuper**3 + offset
+            fit['Isuper'] = a0 + a1*Vsuper + a2*Vsuper**2 + a3*Vsuper**3
+        Vnormal = fit['Vnormal']
         if Vnormal is not None:
-            fit['Inormal']=a0 + a1*Vnormal + a2*Vnormal**2 + a3*Vnormal**3 + offset
+            # fit['Inormal'] = a0 + a1*Vnormal + a2*Vnormal**2 + a3*Vnormal**3 + offset
+            fit['Inormal'] = a0 + a1*Vnormal + a2*Vnormal**2 + a3*Vnormal**3
 
         if found_turnover:
-            V0=fit['turnover']
-            fit['Iturnover']=a0 + a1*V0 + a2*V0**2 + a3*V0**3 + offset
+            V0 = fit['turnover']
+            # fit['Iturnover'] = a0 + a1*V0 + a2*V0**2 + a3*V0**3 + offset
+            fit['Iturnover'] = a0 + a1*V0 + a2*V0**2 + a3*V0**3
+
+        fit['Vturnover'] = fit['turnover'] # for historical reasons
         return fit
         
 
@@ -562,25 +573,27 @@ def polynomial_fit_parameters(self,fit):
     # if the above didn't work, we use the original curve fit 
     # we shift the fit curve up/down to have I(max_bias)=max_bias
     # which puts the max bias position at a point on the R=1 Ohm line
-    Imax=a0 + a1*self.Vinfinity + a2*(self.Vinfinity**2) + a3*(self.Vinfinity**3)
-    offset=self.Vinfinity-Imax
-    fit['offset']=offset
+    Imax = a0 + a1*self.Vinfinity + a2*(self.Vinfinity**2) + a3*(self.Vinfinity**3)
+    offset = self.Vinfinity-Imax
+    fit['offset'] = offset
     if found_turnover:
-        V0=fit['turnover']
-        fit['Iturnover']=a0 + a1*V0 + a2*V0**2 + a3*V0**3 + offset
+        V0 = fit['turnover']
+        # fit['Iturnover'] = a0 + a1*V0 + a2*V0**2 + a3*V0**3 + offset
+        fit['Iturnover'] = a0 + a1*V0 + a2*V0**2 + a3*V0**3
     
     # find the tangent line of the fit to the I-V curve at the maximum bias
     # this should be equivalent to a circuit with resistance 1 Ohm
     # tangent is the first derivative of the polyfit
-    slope=a1 + 2*a2*self.Vinfinity + 3*a3*(self.Vinfinity**2)
+    slope = a1 + 2*a2*self.Vinfinity + 3*a3*(self.Vinfinity**2)
         
     # The line should have a slope equal to a circuit with resistance 1 Ohm
     if abs(slope)>self.zero:
         R1 = 1/slope
     else:
-        R1=1/self.zero
-    fit['R1']=R1
+        R1 = 1/self.zero
+    fit['R1'] = R1
     self.debugmsg('polynomial_fit_parameters (3): setting R1 to %.3f' % R1)
+    fit['Vturnover'] = fit['turnover'] # for historical reasons
     return fit
 
 def combined_fit_parameters(self,fit):
@@ -588,99 +601,102 @@ def combined_fit_parameters(self,fit):
     determine the TES characteristics from the fit of multiple polynomials
     this is called from fit_iv()
     '''
-    self.debugmsg('calling combined_fit_parameters')
+    self.debugmsg('calling combined_fit_parameters:  ASIC%02i, TES%03i' % (self.asic,fit['TES']))
     # first of all, get the parameters from the mixed region
-    fit=self.polynomial_fit_parameters(fit)
-    Vturnover=fit['turnover']
+    fit = self.polynomial_fit_parameters(fit)
+    Vturnover = fit['turnover']
 
     # Vinfinity is the virtual point where we calculate the offset
     
     # superconducting region and normal region
-    Vsuper=fit['fitinfo'][0][0]
-    Vnormal=fit['fitinfo'][0][1]
-    fit['Vsuper']=Vsuper
-    fit['Vnormal']=Vnormal
+    Vsuper = fit['fitinfo'][0][0]
+    Vnormal = fit['fitinfo'][0][1]
+    fit['Vsuper'] = Vsuper
+    fit['Vnormal'] = Vnormal
     
     # the normal resistance comes from the fit to the normal region
-    c0=fit['fitinfo'][0][8]
-    c1=fit['fitinfo'][0][9]
-    R1=1/c1
-    fit['R1']=R1
+    c0 = fit['fitinfo'][0][8]
+    c1 = fit['fitinfo'][0][9]
+    R1 = 1/c1
+    fit['R1'] = R1
     self.debugmsg('combined_fit_parameters (1): setting R1 to %.3f' % R1)
     
-    # find offset that puts current equal to max bias voltage (R=1 at Vbias=Vinfinity)
-    Imax=self.model_iv_normal(self.Vinfinity,c0,c1)
-    offset=self.Vinfinity-Imax
-    fit['offset']=offset
+    # find offset that puts current equal to max bias voltage (R=1 at Vtes=Vinfinity)
+    Imax = self.model_iv_normal(self.Vinfinity,c0,c1)
+    offset = self.Vinfinity-Imax
+    fit['offset'] = offset
 
     # For comparison, we calculate the intersection of the two models: super/normal
     # We expect intuitively that this is the Vturnover, but it doesn't work out that way
-    a0=fit['fitinfo'][0][2]
-    a1=fit['fitinfo'][0][3]
-    b=a0-c0
-    discr=b**2 + 4*c1*a1
+    a0 = fit['fitinfo'][0][2]
+    a1 = fit['fitinfo'][0][3]
+    b = a0-c0
+    discr = b**2 + 4*c1*a1
     if discr<0.0:
         # if no intersection between the models,
-        Vsupernormal=None
+        Vsupernormal = None
     else:
-        v01= 0.5*(b+np.sqrt(discr))/c1
-        v02= 0.5*(b-np.sqrt(discr))/c1
-        fit['model intersection']=(v01,v02)
+        v01 =  0.5*(b+np.sqrt(discr))/c1
+        v02 =  0.5*(b-np.sqrt(discr))/c1
+        fit['model intersection'] = (v01,v02)
         if v01>=Vsuper and v01<=Vnormal:
-            Vsupernormal=v01
+            Vsupernormal = v01
         else:
-            Vsupernormal=v02
-    fit['supernormal']=Vsupernormal
+            Vsupernormal = v02
+    fit['supernormal'] = Vsupernormal
             
-    b0=fit['fitinfo'][0][4]
-    b1=fit['fitinfo'][0][5]
-    b2=fit['fitinfo'][0][6]
-    b3=fit['fitinfo'][0][7]
+    b0 = fit['fitinfo'][0][4]
+    b1 = fit['fitinfo'][0][5]
+    b2 = fit['fitinfo'][0][6]
+    b3 = fit['fitinfo'][0][7]
     if isinstance(Vturnover,float):
-        fit['Iturnover']=self.model_iv_mixed(Vturnover,b0,b1,b2,b3) + offset
+        # fit['Iturnover'] = self.model_iv_mixed(Vturnover,b0,b1,b2,b3) + offset
+        fit['Iturnover'] = self.model_iv_mixed(Vturnover,b0,b1,b2,b3)
     else:
-        fit['Iturnover']=None
+        fit['Iturnover'] = None
         self.debugmsg('combined_fit_parameters: setting Iturnover to None')
 
     # get the current, according to the model, at the region transitions: Vsuper, Vnormal
-    fit['Isuper'] =self.model_iv_mixed(Vsuper ,b0,b1,b2,b3) + offset
-    fit['Inormal']=self.model_iv_mixed(Vnormal,b0,b1,b2,b3) + offset
-        
+    # fit['Isuper']  = self.model_iv_mixed(Vsuper ,b0,b1,b2,b3) + offset
+    # fit['Inormal'] = self.model_iv_mixed(Vnormal,b0,b1,b2,b3) + offset
+    fit['Isuper']  = self.model_iv_mixed(Vsuper ,b0,b1,b2,b3)
+    fit['Inormal'] = self.model_iv_mixed(Vnormal,b0,b1,b2,b3)
+    fit['Vturnover'] = fit['turnover'] # for historical reasons    
     return fit
 
-def do_linefit(self,bias,curve):
+def do_linefit(self,V,curve):
     '''
     fit a straight line
     '''
     self.debugmsg('I-V linefit.  A straight line through the whole I-V curve.')
-    npts=len(bias)
-    polyfit=np.polyfit(bias,curve,1,full=True)
+    npts=len(V)
+    polyfit=np.polyfit(V,curve,1,full=True)
     residual=polyfit[1][0]/npts
     ret={}
     ret['fitinfo']=polyfit
     ret['residual']=residual
     return ret
 
-def do_polyfit(self,bias,curve):
+def do_polyfit(self,V,curve):
     '''
     fit I-V curve to polynomial degree 3
     normalize the residual to the number of points in the fit
     '''
     self.debugmsg('I-V polyfit.  Single polynomial for the whole I-V curve.')
-    npts=len(bias)
-    polyfit=np.polyfit(bias,curve,3,full=True)
+    npts=len(V)
+    polyfit=np.polyfit(V,curve,3,full=True)
     residual=polyfit[1][0]/npts
     ret={}
     ret['fitinfo']=polyfit
     ret['residual']=residual
     return ret
 
-def do_combinedfit(self,TES,bias,curve,Vsuper=None,Vnormal=None):
+def do_combinedfit(self,TES,V,curve,Vsuper=None,Vnormal=None):
     '''
     fit I-V curve to a combined polynomial 
     (see model_iv_combined() below)
     '''
-    self.debugmsg('calling do_combinedfit')
+    self.debugmsg('calling do_combinedfit: ASIC%02i, TES%03i' % (self.asic,TES))
     # dictionary for return
     fit={}
 
@@ -688,42 +704,65 @@ def do_combinedfit(self,TES,bias,curve,Vsuper=None,Vnormal=None):
     self.TES=TES # required for model_iv_combined()
     Vturnover=self.turnover(TES)
     '''
-    
-    Vmax=max(bias)
-    Vmin=min(bias)
-    Vturnover_idx=np.argmin(curve)
-    Vturnover=bias[Vturnover_idx]
+    npts = len(V)
+    Vmax = max(V)
+    Vmin = min(V)
+    Vturnover_idx = np.argmin(curve)
+    Vturnover = V[Vturnover_idx]
     if Vnormal is None:
-        Vnormal=Vturnover + 0.5*(Vmax-Vturnover)
+        Vnormal = Vturnover + 0.5*(Vmax-Vturnover)
     if Vsuper is None:
-        Vsuper=Vturnover - 0.5*(Vturnover-Vmin)
-    self.debugmsg('I-V do_combined_fit, using Vsuper=%.2f and Vnormal=%.2f' % (Vsuper,Vnormal))
+        Vsuper = Vturnover - 0.5*(Vturnover-Vmin)
 
-    a0=1.0e-6
-    a1=1.0e-6
-    b0=1.0e-6
-    b1=1.0e-6
-    b2=1.0e-6
-    b3=1.0e-6
-    c0=1.0e-6
-    c1=1.0e-6
-    p0=[Vsuper,Vnormal,a0,a1,b0,b1,b2,b3,c0,c1]
+    if self.verbosity>3:
+        picklename = '%s_ASIC%02i_TES%03i_do_combinedfit_curve.pkl' % (self.dataset_name,self.asic,TES)
+        h = open(picklename,'wb')
+        pickle.dump((V,curve),h)
+        h.close()
+        msg_list = ['%s ASIC%02i TES%03i I-V do_combined_fit' % (self.dataset_name,self.asic,TES)]
+        msg_list.append('npts      = %i' % npts)
+        msg_list.append('Vmin      = %.2e' % Vmin)
+        msg_list.append('Vsuper    = %.2e' % Vsuper)
+        msg_list.append('Vturnover = %.2e' % Vturnover)
+        msg_list.append('Vnormal   = %.2e' % Vnormal)
+        msg_list.append('Vmax      = %.2e' % Vmax)
+        self.debugmsg('\n   '.join(msg_list))
 
-    popt,pcov=curve_fit(self.model_iv_combined,bias,curve,p0=p0)
-    Vsuper,Vnormal,a0,a1,b0,b1,b2,b3,c0,c1=popt
-    fitinfo=[popt,pcov]
-    fit['fitinfo']=fitinfo
-    fit['Vsuper']=Vsuper
-    fit['Vnormal']=Vnormal
-    fit['R1']=1.0/c1
-    self.debugmsg('do_combinedfit: setting R1 to %.3f' % (1.0/c1))
+    a0 = 1.0
+    a1 = 1.0
+    b0 = 1.0
+    b1 = 1.0
+    b2 = 1.0
+    b3 = 1.0
+    c0 = 1.0
+    c1 = 1.0
+    p0 = [Vsuper,Vnormal,a0,a1,b0,b1,b2,b3,c0,c1]
+
+    popt,pcov = (None,None)
+    try:
+        popt,pcov = curve_fit(self.model_iv_combined,V,curve,p0=p0)
+    except:
+        errmsg = make_errmsg('%s ASIC%02i TES%03i ERROR!  do_combinedfit unsuccessful.' % (self.dataset_name,self.asic,TES))
+        self.printmsg(errmsg,verbosity=0)
+
+    if popt is not None:
+        Vsuper,Vnormal,a0,a1,b0,b1,b2,b3,c0,c1 = popt
+        
+    fitinfo = [popt,pcov]
+    fit['fitinfo'] = fitinfo
+    fit['Vsuper'] = Vsuper
+    fit['Vnormal'] = Vnormal
+    fit['R1'] = 1.0/c1
+    self.debugmsg('%s ASIC%02i TES%03i do_combinedfit: setting R1 to %.3f' % (self.dataset_name,self.asic,TES,1.0/c1))
 
     # calculate a performance measure
-    npts=len(bias)
-    Vfit=self.model_iv_combined(bias,Vsuper,Vnormal,a0,a1,b0,b1,b2,b3,c0,c1)
-    sigma2=((curve-Vfit)/Vfit)**2
-    residual = np.sqrt( np.sum(sigma2) )/npts
-    fit['residual']=residual
+    Vfit = self.model_iv_combined(V,Vsuper,Vnormal,a0,a1,b0,b1,b2,b3,c0,c1)
+    if np.abs(Vfit.mean())<1e-12:
+        residual = 1e12
+    else:
+        sigma2 = ((curve-Vfit)/Vfit)**2
+        residual = np.sqrt( np.sum(sigma2) )/npts
+    fit['residual'] = residual
 
     return fit
 
@@ -797,13 +836,13 @@ def model_iv_combined(self,V,Vsuper,Vnormal,a0,a1,b0,b1,b2,b3,c0,c1):
 def fit_iv(self,TES,
            jumplimit=None,
            curve_index=None,
-           fitfunction='COMBINED',
+           fitfunction=None,
            Vsuper=None,
            Vnormal=None,
            istart=None,
            iend=None,
-           R1adjust=1.0,
-           flip=False):
+           R1adjust=None,
+           flip=None):
     '''
     fit the I-V curve to a polynomial
 
@@ -818,37 +857,59 @@ def fit_iv(self,TES,
        curve_index:  force the fit to use a particular curve in the cycle, and not simply the "best" one
        fitfunction:  use a 3rd degree polynomial, or a combination of polynomials
        istart, iend: window for fitting (start and end indices)
-       Vsuper:       Bias voltage below which the TES is superconducting
-       Vnormal:      Bias voltage above which the TES is normal
+       Vsuper:       TES voltage below which the TES is superconducting
+       Vnormal:      TES voltage above which the TES is normal
        flip:         invert sign of detector response
     '''
+    if R1adjust is None: R1adjust = 1.0
+    if fitfunction is None: fitfunction = 'COMBINED'
+    if flip is None: flip = True # new default: 2026-12-13 14:47:09
+    
     if not self.exist_iv_data():return None
 
-    self.debugmsg('calling fit_iv with Vsuper,Vnormal = %s, %s' % (str(Vsuper),str(Vnormal)))
-    self.TES=TES # we need this global variable for the "mixed model".  see above in model_iv_mixed().
-    TES_idx=TES_index(TES)
-    self.debugmsg('fit_iv() : R1adjust=%f' % R1adjust)
-    override_istart=istart
-    override_iend=iend
+    debugmsg_prefix = '%s ASIC%02i,TES%03i' % (self.dataset_name,self.asic,TES)
+    self.debugmsg('%s calling fit_iv with Vsuper,Vnormal = %s, %s' % (debugmsg_prefix,str(Vsuper),str(Vnormal)))
+    self.TES = TES # we need this global variable for the "mixed model".  see above in model_iv_mixed().
+    TES_idx = TES_index(TES)
+    self.debugmsg('%s fit_iv() : R1adjust=%f' % (debugmsg_prefix,R1adjust))
+    override_istart = istart
+    override_iend = iend
     
     # return is a dictionary with various info
     fit={}
-    fit['TES']=TES
-    fit['fitfunction']=fitfunction.upper()
+    fit['TES'] = TES
+    fit['fitfunction'] = fitfunction.upper()
     fit['flip'] = flip
 
-    I = self.ADU2I(self.adu[TES_idx,:],R1adjust=R1adjust,flip=flip)
-    npts=len(I)
+    I = self.Ites(TES,flip)
+    npts = len(I)
+    Vtes = self.Vtes(TES,flip)
 
     if self.cycle_vbias:
-        ncurves=self.nbiascycles*2
+        ncurves = self.nbiascycles*2
     else:
-        ncurves=self.nbiascycles
-    npts_curve=int(npts/ncurves)
-    fit['ncurves']=ncurves
-    fit['npts_curve']=npts_curve
-    self.debugmsg('number of curves: %i' % ncurves)
-    self.debugmsg('npts per curve: %i' % npts_curve)
+        ncurves = self.nbiascycles
+
+
+    ipeak0 = self.timeline_conversion['ipeak0']
+    npts_curve = (self.timeline_conversion['ipeak1'] - ipeak0)//2
+    
+    istart = copy(ipeak0)
+    while istart>0:
+        istart -= npts_curve
+    istart += npts_curve
+    
+    iend = istart + npts_curve*ncurves
+    while iend>=npts:
+        iend -= npts_curve
+        ncurves -= 1
+    fit['ncurves'] = ncurves
+    fit['npts_curve'] = npts_curve
+    fit['istart'] = istart
+
+    self.debugmsg('%s number of curves: %i' % (debugmsg_prefix,ncurves))
+    self.debugmsg('%s npts per curve: %i' % (debugmsg_prefix,npts_curve))
+    self.debugmsg('%s first curve begins at index: %i' % (debugmsg_prefix,istart))
     
     # fit for each measured curve and find the best one
     best_residual=1./self.zero
@@ -856,114 +917,89 @@ def fit_iv(self,TES,
     allfits=[]
     fitranges=[]
     residuals=[]
-    istart=0
     for idx in range(ncurves):
-        iend=istart+npts_curve
-        ypts=I[istart:iend]
-        self.debugmsg('cycle %i: fitting curve istart=%i, iend=%i' % ((idx+1),istart,iend))
-        xpts=self.bias_factor*self.vbias[istart:iend] # should maybe use Vtes here? but there's a chance of recursion with Voffset.
+        iend = istart+npts_curve
+        msg = '%s fit_iv() cycle %i: istart=%i, iend=%i' % (debugmsg_prefix,(idx+1),istart,iend)
+        self.debugmsg(msg)
+        xpts = Vtes[istart:iend]
+        ypts = I[istart:iend]
 
         # filter out the big jumps
         # the return is the range of indexes of the acceptable points
-        good_start,good_end=self.filter_jumps(ypts,jumplimit)
+        good_start,good_end = self.filter_jumps(ypts,jumplimit)
         # check if we are overriding the jump algorithm with start and end indices
         if isinstance(override_istart,int):
-            good_start=override_istart
+            good_start = override_istart
             self.debugmsg('override of fit window.  good_start=%i' % good_start)
         if isinstance(override_iend,int):
-            good_end=override_iend
+            good_end = override_iend
             self.debugmsg('override of fit window.  good_end=%i' % good_end)
         self.debugmsg('fit_iv:  good_start,good_end=%i,%i' % (good_start,good_end))
-        npts_span=good_end-good_start
+        npts_span = good_end-good_start
         if npts_span<11:
             self.debugmsg("couldn't find a large span without jumps! Fitting the whole curve...")
-            good_start=0
-            good_end=len(xpts)
-            npts_span=npts_curve
-        curve=ypts[good_start:good_end]
-        bias=xpts[good_start:good_end]
+            good_start = 0
+            good_end = len(xpts)
+            npts_span = npts_curve
+        curve = ypts[good_start:good_end]
+        V = xpts[good_start:good_end]
 
         if fitfunction.upper()=='POLYNOMIAL':
-            ivfit=self.do_polyfit(bias,curve)
+            ivfit = self.do_polyfit(V,curve)
         else:
-            ivfit=self.do_combinedfit(TES,bias,curve,Vsuper,Vnormal)
+            ivfit = self.do_combinedfit(TES,V,curve,Vsuper,Vnormal)
 
-        #for key in ivfit.keys(): fit[key]=ivfit[key] # it's a hack.    
-        residual=ivfit['residual']
+        residual = ivfit['residual']
         residuals.append(residual)
         allfits.append(ivfit['fitinfo'])
         fitranges.append((good_start,good_end))
         if abs(residual)<best_residual:
-            best_residual=abs(residual)
-            best_curve_index=idx
-        istart+=npts_curve
+            best_residual = abs(residual)
+            best_curve_index = idx
+        istart += npts_curve
 
     # from now on we use the best curve fit
     # unless there is request to override with the curve_index option
-    fit['best curve index']=best_curve_index
+    fit['best curve index'] = best_curve_index
     if not curve_index is None:
         if not isinstance(curve_index,int) or curve_index>=ncurves or curve_index<0:
             print('Invalid option for curve index:  Please give an integer between 0 and %i' % (ncurves-1))
             print('Using default:  best curve index=%i' % best_curve_index)
-            curve_index=best_curve_index
+            curve_index = best_curve_index
     else:
-        curve_index=best_curve_index
-    fit['curve index']=curve_index
-    fitinfo=allfits[curve_index]
-    fit['fitinfo']=fitinfo
-    fit['fit range']=fitranges[curve_index]
-    fit['residual']=residuals[curve_index]
+        curve_index = best_curve_index
+    fit['curve index'] = curve_index
+    fitinfo = allfits[curve_index]
+    fit['fitinfo'] = fitinfo
+    fit['fit range'] = fitranges[curve_index]
+    fit['residual'] = residuals[curve_index]
 
+    # the next parameters require physical units, but don't use the values determined by the I-V fit (will cause recursion)
+    self.assign_physical_units(use_iv_filter=False)
     if fitfunction.upper()=='POLYNOMIAL':
-        fit=self.polynomial_fit_parameters(fit)
+        fit = self.polynomial_fit_parameters(fit)
     else:
-        fit=self.combined_fit_parameters(fit)
+        fit = self.combined_fit_parameters(fit)
 
-    keys=''
-    for key in fit.keys():keys+=key+', '
+    keys = ', '.join(list(fit.keys()))
     self.debugmsg('returning from fit_iv() with keys: %s' % keys)
     return fit
 
 
-def draw_iv(self,I,bias=None,colour='blue',axis=None,label=None):
+def draw_iv(self,I,Vtes=None,colour='blue',axis=None,label=None):
     '''
     draw an individual I-V curve
     '''
+    if Vtes is None: return
     if axis is None: axis = plt.gca()
-    npts=len(I)
-    if npts<len(self.vbias) and npts>0:
-        # this is a partial curve, it should come with a bias axis
-        if bias is None: # assume it's the first part of Vbias during an ongoing acquisition
-            bias = self.bias_factor*self.vbias[0:npts]      
-            plt.cla()
-            axis.set_xlim([self.bias_factor*self.min_bias,self.bias_factor*self.max_bias])
-            axis.plot(bias,1e6*I,color=colour)
-
-            # we mark the last point to show the progressive plot
-            axis.plot(bias[-1],1e6*I[-1],color='red',marker='D',linestyle='none')
-
-            # and the temperature during the acquisition
-            if self.temperature is None:
-                tempstr = 'unknown'
-            else:
-                tempstr = '%0.2f mK' % (1000*self.temperature)            
-            tempstr = 'T$_\\mathrm{bath}$=%s' % tempstr
-            axis.text(0.05,0.95,tempstr,va='top',ha='left',fontsize=12,transform=axis.transAxes)
-            plt.pause(0.01)
-            return
-
-        # if bias is given, just plot it
-        axis.plot(bias,1e6*I,color=colour)
-        return
-
-    if self.cycle_vbias:
-        # plot down and up voltage with different linestyles
-        mid=int(len(self.bias_factor*self.vbias)/2)
-        axis.plot(self.bias_factor*self.vbias[0:mid],I[0:mid],linestyle='solid', color=colour)
-        axis.plot(self.bias_factor*self.vbias[mid:-1], I[mid:-1], linestyle='dashed',color=colour)
-        return
+    # if self.cycle_vbias:
+    #     # plot down and up voltage with different linestyles
+    #     mid = int(len(Vtes)/2)
+    #     axis.plot(Vtes[0:mid],I[0:mid],linestyle='solid', color=colour)
+    #     axis.plot(Vtes[mid:-1], I[mid:-1], linestyle='dashed',color=colour)
+    #     return
     
-    axis.plot(self.bias_factor*self.vbias,I,color=colour)
+    axis.plot(Vtes,I,color=colour)
     return
 
 def setup_plot_iv(self,TES,xwin=True):
@@ -975,37 +1011,23 @@ def setup_plot_iv(self,TES,xwin=True):
     subttl=str('Array %s, ASIC #%i, Pixel #%i, Temperature %s' % (self.detector_name,self.asic,tes2pix(TES,self.asic),tempstr))
     if xwin: plt.ion()
     else: plt.ioff()
-    fig=plt.figure()
+    fig = plt.figure()
+    ax = fig.add_axes((0.05,0.07,0.88,0.83))
     figure_window_title(fig,ttl)
-    fig.suptitle(ttl+'\n'+subttl,fontsize=16)
-    ax=plt.gca()
-    ax.set_xlabel('Bias Voltage  /  V')
-    ax.set_ylabel('Current  /  $\\mu$A')
-    bias_range=self.bias_factor*(self.max_bias-self.min_bias)
-    bias_plot_window=[self.bias_factor*self.min_bias - 0.1*bias_range,self.bias_factor*self.max_bias + 0.1*bias_range]
-    ax.set_xlim(bias_plot_window)
-    # Y plot limits calculated in plot_iv()
+    fig.suptitle(ttl+'\n'+subttl,fontsize=12)
+    ax.set_xlabel('V$_{TES}$ / V')
+    ax.set_ylabel('Current  /  Amp')
     return fig,ax
 
-def adjusted_iv(self,TES):
-    '''
-    return the adjusted I-V curve
-    '''
-    offset = self.offset(TES)
-    R1adjust = self.R1adjust(TES)
-    finfo = self.filterinfo(TES)
-    flip = finfo['flip']
-    Iadjusted = self.ADU2I(self.adu[TES_index(TES),:],offset=offset,R1adjust=R1adjust,flip=flip)
-    return Iadjusted
-
 def oplot_iv(self,TES,label=None,best=True,axis=None):
-    Iadjusted = self.adjusted_iv(TES)
-    bias = None
+    Ites = self.Ites(TES)
+    Vtes = self.Vtes(TES)
     if best:
-        istart,iend=self.selected_iv_curve(TES)
-        Iadjusted = Iadjusted[istart:iend]
-        bias = self.bias_factor*self.vbias[istart:iend]
-    return self.draw_iv(Iadjusted,bias=bias,label=label,axis=axis)
+        istart,iend = self.selected_iv_curve(TES)
+        Ites = Ites[istart:iend]
+        Vtes = Vtes[istart:iend]
+    self.debugmsg('oplot_iv() shapes of Ites, Vtes: %s, %s' % (Ites.shape,Vtes.shape))
+    return self.draw_iv(Ites,Vtes=Vtes,label=label,axis=axis)
 
 def plot_iv(self,TES=None,multi=False,xwin=True,best=True):
     '''
@@ -1019,60 +1041,62 @@ def plot_iv(self,TES=None,multi=False,xwin=True,best=True):
     filterinfo=self.filterinfo(TES)
     if filterinfo is None:return None
     
-    if multi:return self.plot_iv_multi()
-    if TES is None:return self.plot_iv_physical_layout()
-    if not isinstance(TES,int): return self.plot_iv_physical_layout()
+    if multi or TES is None: return self.plot_iv_multi()
 
+    retval = {}
     self.debugmsg('plotting I-V curve for TES %i' % TES)
-    self.TES=TES
-    TES_idx=TES_index(TES)
-    fit=filterinfo['fit']
+    self.TES = TES
+    TES_idx = TES_index(TES)
+    fit = filterinfo['fit']
     
-    fig,ax=self.setup_plot_iv(TES,xwin)
+    fig,ax = self.setup_plot_iv(TES,xwin)
+    retval['fig'] = fig
 
     # identify which fit function was used
     if 'fitfunction' not in fit.keys():
-        fit['fitfunction']='POLYNOMIAL'
-    txt='fit function = %s' % fit['fitfunction']
+        fit['fitfunction'] = 'POLYNOMIAL'
+    txt = 'fit function = %s' % fit['fitfunction']
     
     # normalize the Current so that R=1 Ohm at the highest Voffset
-    offset=self.offset(TES)
-    txt+=str('\noffset=%.4e' % offset)
-    Iadjusted=self.adjusted_iv(TES)
-    Itop=max(Iadjusted)
-    Ibot=min(Iadjusted)
-    Irange=Itop-Ibot
-    I_plot_window=[Ibot-0.5*Irange,Itop+0.1*Irange]
+    offset = self.offset(TES)
+    txt += '\noffset=%.4e' % offset
+    Ites = self.Ites(TES)
+    Itop = max(Ites)
+    Ibot = min(Ites)
+    Irange = Itop-Ibot
+    I_plot_window = [Ibot-0.5*Irange,Itop+0.1*Irange]
     ax.set_ylim(I_plot_window)
-    Vturnover=self.turnover(TES)
+    Vturnover = self.turnover(TES)
     self.oplot_iv(TES,axis=ax,best=best)
         
     # draw a line tangent to the fit at the highest Vbias
     # I0 here is the current extrapolated to Vbias=0
-    I0=self.draw_tangent(TES)
+    I0 = self.draw_tangent(TES)
     
-    R1=self.R1(TES)
-    if not R1 is None: txt+=str('\ndynamic normal resistance:  R$_1$=%.4f $\\Omega$' % R1)
+    R1 = self.R1(TES)
+    if R1 is not None: txt += '\ndynamic normal resistance:  R$_1$=%.4f $\\Omega$' % R1
 
     # draw a fit to the I-V curve
-    txt+=str('\nfit residual: %.4e' % filterinfo['residual'])
-    bias,f=self.fitted_iv_curve(TES)
-    ax.plot(bias,f,linestyle='dashed',color='red',label='model')
+    txt += '\nfit residual: %.4e' % filterinfo['residual']
+    V,f = self.fitted_iv_curve(TES)
+    ax.plot(V,f,linestyle='dashed',color='red',label='model')
 
     # draw the curve fitting the super conducting region
     if fit['fitfunction'].upper()=='COMBINED':
-        a0=fit['fitinfo'][0][2]
-        a1=fit['fitinfo'][0][3]
-        Isuper=self.model_iv_super(bias,a0,a1)+self.offset(TES)
-        ax.plot(bias,Isuper,linestyle='dashed',color='magenta',label='model superconducting region')
+        a0 = fit['fitinfo'][0][2]
+        a1 = fit['fitinfo'][0][3]
+        # Isuper = self.model_iv_super(V,a0,a1)+self.offset(TES)
+        Isuper = self.model_iv_super(V,a0,a1)
+        ax.plot(V,Isuper,linestyle='dashed',color='magenta',label='model superconducting region')
 
         # redefine Ibot as the intersection of the super/normal models.
-        Vsupernormal=fit['supernormal']
+        Vsupernormal = fit['supernormal']
         if isinstance(Vsupernormal,float):
-            Ibot=self.model_iv_super(Vsupernormal,a0,a1)+self.offset(TES)
+            #Ibot = self.model_iv_super(Vsupernormal,a0,a1)+self.offset(TES)
+            Ibot = self.model_iv_super(Vsupernormal,a0,a1)
 
-        Vsuper=fit['Vsuper']
-        Vnormal=fit['Vnormal']
+        Vsuper = fit['Vsuper']
+        Vnormal = fit['Vnormal']
         ax.plot([Vsuper,Vsuper],[Ibot,Itop],linestyle='dashed',color='cyan')
         plt.text(Vsuper,Itop,'Superconducting  \nregion  ',ha='right',va='top',fontsize=12)
         ax.plot([Vnormal,Vnormal],[Ibot,Itop],linestyle='dashed',color='cyan')
@@ -1083,25 +1107,25 @@ def plot_iv(self,TES=None,multi=False,xwin=True,best=True):
     if 'fit range' in fit.keys():
         fit_istart,fit_iend = fit['fit range']
         istart,iend = self.selected_iv_curve(TES)
-        bias = self.bias_factor*self.vbias[istart:iend]
-        fit_vstart = bias[fit_istart]
-        fit_vend = bias[fit_iend]
+        Vtes = self.timeline_Vtes[TES_idx,istart:iend]
+        fit_vstart = Vtes[fit_istart]
+        fit_vend = Vtes[fit_iend]
         ax.plot([fit_vstart,fit_vstart],[Ibot,Itop],color='red',linestyle='dashed')
         ax.plot([fit_vend,fit_vend],[Ibot,Itop],color='red',linestyle='dashed')
     
 
     # note the turnover point
     if Vturnover is None:
-        txt+='\nNo turnover!'
+        txt += '\nNo turnover!'
     else:
         ax.plot([Vturnover,Vturnover],[Ibot,Itop],linestyle='dashed',color='green')
-        txt+=str('\nturnover Vbias=%.2fV' % Vturnover)
+        txt += '\nVturnover=%.2f$\\mu$V' % (Vturnover*1e6)
         # Iturnover is the current at Vturnover
         if 'Iturnover' in fit.keys():
-            Iturnover=fit['Iturnover']
+            Iturnover = fit['Iturnover']
         else:
-            Iturnover=Ibot
-        txt+=str('\nI$_\\mathrm{turnover}$=%.2f $\\mu$A' % Iturnover)
+            Iturnover = Ibot
+        txt += '\nI$_\\mathrm{turnover}$=%.2f $\\mu$A' % (Iturnover*1e6)
         
 
     # add room temp results, if loaded
@@ -1114,13 +1138,13 @@ def plot_iv(self,TES=None,multi=False,xwin=True,best=True):
             R300str='%.2f $\\Omega$' % R300
         else:
             R300str=R300
-        txt+='\nRoom Temperature Resistance: %s' % R300str
+        txt += '\nRoom Temperature Resistance: %s' % R300str
         openloop=entry['OpenLoop']
-        txt+='\nOpen Loop Test:  %s' % openloop
+        txt += '\nOpen Loop Test:  %s' % openloop
     
-    is_good=self.is_good_iv(TES)
-    comment=filterinfo['comment']
-    if not is_good:txt+=str('\nFlagged as BAD:  %s' % comment)
+    is_good = self.is_good_iv(TES)
+    comment = filterinfo['comment']
+    if not is_good:txt += '\nFlagged as BAD:  %s' % comment
 
     # write out the comments
     text_x=0.98
@@ -1128,56 +1152,59 @@ def plot_iv(self,TES=None,multi=False,xwin=True,best=True):
     boxprops = dict(boxstyle='round', facecolor='wheat', alpha=0.5)
     ax.text(text_x,text_y,txt,va='bottom',ha='right',fontsize=10,transform = ax.transAxes,bbox=boxprops)
     ax.legend(loc='lower left',bbox_to_anchor=(0.02, 0.02),fontsize=10)
-    pngname=str('TES%03i_IV_array-%s_ASIC%i_%s.png' % (TES,self.detector_name,self.asic,self.obsdate.strftime('%Y%m%dT%H%M%SUTC')))
-    pngname_fullpath=self.output_filename(pngname)
-    if isinstance(pngname_fullpath,str): plt.savefig(pngname_fullpath,format='png',dpi=100,bbox_inches='tight')
+    pngname = 'TES%03i_IV_array-%s_ASIC%i_%s.png' % (TES,self.detector_name,self.asic,self.obsdate.strftime('%Y%m%dT%H%M%SUTC'))
+    retval['pngname'] = pngname
+    fig.savefig(pngname,format='png')
     if xwin: plt.show()
     else: plt.close('all')
-    return fig
+    return retval
 
 
 def plot_pv(self,TES,xwin=True):
     '''
     plot the power vs voltage curve for the TES
     '''
-    ttl=str('QUBIC P-V curve for TES#%3i (%s)' % (TES,self.obsdate.strftime('%Y-%b-%d %H:%M UTC')))
+    retval = {}
+    ttl = 'QUBIC P-V curve for TES#%3i (%s)' % (TES,self.obsdate.strftime('%Y-%b-%d %H:%M UTC'))
     if self.temperature is None:
-        tempstr='unknown'
+        tempstr = 'unknown'
     else:
-        tempstr=str('%.0f mK' % (1000*self.temperature))
-    subttl=str('Array %s, ASIC #%i, Pixel #%i, Temperature %s' % (self.detector_name,self.asic,tes2pix(TES,self.asic),tempstr))
+        tempstr = '%.0f mK' % (1000*self.temperature)
+    subttl = 'Array %s, ASIC #%i, Pixel #%i, Temperature %s' % (self.detector_name,self.asic,tes2pix(TES,self.asic),tempstr)
     if xwin: plt.ion()
     else: plt.ioff()
-    fig,ax=plt.subplots(1,1)
+    fig,ax = plt.subplots(1,1)
+    retval['fig'] = fig
     figure_window_title(fig,ttl)
     fig.suptitle(ttl+'\n'+subttl,fontsize=16)
-    ax.set_xlabel('Bias Voltage  /  V')
-    ax.set_ylabel('P$_\\mathrm{TES}$  /  $p$A')
-    ax.set_xlim([self.bias_factor*self.min_bias,self.bias_factor*self.max_bias])
+    ax.set_xlabel('V$_\\mathrm{TES}$  /  V')
+    ax.set_ylabel('P$_\\mathrm{TES}$  /  A')
 
-    istart,iend=self.selected_iv_curve(TES)
-    Ptes=self.Ptes(TES)[istart:iend]
-    bias=self.bias_factor*self.vbias[istart:iend]
-    ax.plot(bias,Ptes)
+    istart,iend = self.selected_iv_curve(TES)
+    Ptes = self.Ptes(TES)[istart:iend]
+    Vtes = self.Vtes(TES)[istart:iend]
+    ax.plot(Vtes,Ptes)
     
-    pngname=str('TES%03i_PV_array-%s_ASIC%i_%s.png' % (TES,self.detector_name,self.asic,self.obsdate.strftime('%Y%m%dT%H%M%SUTC')))
-    pngname_fullpath=self.output_filename(pngname)
-    if isinstance(pngname_fullpath,str): plt.savefig(pngname_fullpath,format='png',dpi=100,bbox_inches='tight')
+    pngname = 'TES%03i_PV_array-%s_ASIC%i_%s.png' % (TES,self.detector_name,self.asic,self.obsdate.strftime('%Y%m%dT%H%M%SUTC'))
+    retval['pngname'] = pngname
+    fig.savefig(pngname,format='png')
     if xwin: plt.show()
     else: plt.close('all')
-    return fig,ax
+    return retval
     
 def plot_rp(self,TES,xwin=True):
     if self.R1(TES) is None:
         print('No normal resistance estimate.')
         return None
 
+    retval = {}
+
     istart,iend = self.selected_iv_curve(TES)
     
     Rn_ratio = self.Rn_ratio(TES)[istart:iend]
     Ptes = self.Ptes(TES)[istart:iend]
     Pbias = self.Pbias(TES)
-    lbl = 'P$_\\mathrm{bias}=$%.2f $p$W' % Pbias
+    lbl = 'P$_\\mathrm{bias}=$%.2f $p$W' % 1e12*Pbias
 
     Rmin = min(Rn_ratio)
     Rmax = max(Rn_ratio)
@@ -1200,6 +1227,7 @@ def plot_rp(self,TES,xwin=True):
     if xwin: plt.ion()
     else: plt.ioff()
     fig,ax = plt.subplots(1,1)
+    retval['fig'] = fig
     figure_window_title(fig,ttl)
     fig.suptitle(ttl+'\n'+subttl,fontsize=16)
     ax.set_xlabel('P$_\\mathrm{TES}$  /  $p$W')
@@ -1216,27 +1244,19 @@ def plot_rp(self,TES,xwin=True):
     boxprops = dict(boxstyle='round', facecolor='wheat', alpha=0.5)
     ax.text(text_x,text_y,lbl,va='bottom',ha='right',fontsize=10,transform = ax.transAxes,bbox=boxprops)
     
-    pngname = str('TES%03i_RP_array-%s_ASIC%i_%s.png' % (TES,self.detector_name,self.asic,self.obsdate.strftime('%Y%m%dT%H%M%SUTC')))
-    pngname_fullpath = self.output_filename(pngname)
-    if isinstance(pngname_fullpath,str): plt.savefig(pngname_fullpath,format='png',dpi=100,bbox_inches='tight')
+    pngname = 'TES%03i_RP_array-%s_ASIC%i_%s.png' % (TES,self.detector_name,self.asic,self.obsdate.strftime('%Y%m%dT%H%M%SUTC'))
+    retval['pngname'] = pngname
+    fig.savefig(pngname,format='png')
     if xwin: plt.show()
     else: plt.close('all')
-    return fig,ax
+    return retval
 
-
-def Vbias2Vtes(self,V,Ites):
-    '''
-    return the Vtes for a given bias voltage.
-    the current must also be given
-    '''
-    Vtes = self.Rshunt*(V/self.Rbias-Ites)
-    return Vtes
 
 def responsivity_func(self,Vtes,I,f_prime):
     '''
     the responsivity is dI/dP
 
-    f_prime is the derivative of the model I=f(Vbias), dI/dVbias = f'(Vbias) at the point I,Vbias
+    f_prime is the derivative of the model I=f(Vbias), dI/dVbias = f'(Vbias) at the point I,Vtes
     for more details see calculate_responsivity() below
     '''
     responsivity = 1.0/( I*self.Rshunt * (1.0/(self.Rbias*f_prime) - 1) + Vtes )
@@ -1357,29 +1377,32 @@ def calculate_responsivity(self,TES,npts_region=500,window_size=51,filter_sigma=
         print("Please enter a valid TES number")
         return None
     
-    filterinfo=self.filterinfo(TES)
-    if filterinfo is None:return None
+    filterinfo = self.filterinfo(TES)
+    if filterinfo is None: return None
 
     if not filterinfo['fit']['fitfunction'].upper()=='COMBINED':
         print("I need to have the COMBINED model.  Please rerun the filter and select COMBINED for the fitfunction.")
         return None
 
+
+    istart,iend = self.selected_iv_curve(TES)
+    Ites = self.Ites(TES)[istart:iend]
+    Vtes = self.Vtes(TES)[istart:iend]
+    Ptes = self.Ptes(TES)[istart:iend]
+    Vbias = self.timeline_vbias[istart:iend]
+
     RL = self.Rshunt + 10e-3
 
 
     # some parameters
-    fitparms=filterinfo['fit']['fitinfo'][0]
-    turnover_bias=self.turnover(TES)
-    Iturnover_TES=filterinfo['fit']['Iturnover']
-    if not Iturnover_TES is None:
-        Iturnover_TES*=1e-6
-        Vturnover_TES=self.Vbias2Vtes(turnover_bias,Iturnover_TES)
-    else:
-        Vturnover_TES=None
+    fitparms = filterinfo['fit']['fitinfo'][0]
+    Vturnover_TES = self.turnover(TES)
+    Iturnover_TES = filterinfo['fit']['Iturnover']
         
-    Ioffset_TES=1e-6*self.offset(TES)
-    Vsuper =filterinfo['fit']['Vsuper']
-    Vnormal=filterinfo['fit']['Vnormal']
+    Ioffset_TES = self.offset(TES)
+    Vsuper = filterinfo['fit']['Vsuper']
+    Isuper = filterinfo['fit']['Isuper']
+    Vnormal = filterinfo['fit']['Vnormal']
 
     # take npts_region points in each region: super,combined,normal
     dVscale = 1./npts_region
@@ -1390,74 +1413,74 @@ def calculate_responsivity(self,TES,npts_region=500,window_size=51,filter_sigma=
     ETFmodel = []
 
     # super region
-    range_min = self.bias_factor*self.min_bias
-    range_max = self.bias_factor*Vsuper
+    range_min = Vtes.min()
+    range_max = Vsuper
+    rangemask = (Vtes>=range_min) & (Vtes<=range_max)
     dV = dVscale*(range_max-range_min)
-    vbias = np.arange(range_min,range_max,dV)
     V = range_min
-    C0 = fitparms[2] * 1e-6 # units of Amps
-    C1 = fitparms[3] * 1e-6 # units of Amps * Volt
+    C0 = fitparms[2] # units of Amps
+    C1 = fitparms[3] # units of Amps * Volt
     Isuper_TES = self.model_iv_super(Vsuper,C0,C1) + Ioffset_TES
-    Vsuper_TES = self.Vbias2Vtes(Vsuper,Isuper_TES)
-    for V in vbias:
-        Ites = self.model_iv_super(V,C0,C1) + Ioffset_TES
-        Imodel.append(Ites)
-        Vtes = self.Vbias2Vtes(V,Ites)
+    # Vsuper_TES = self.Vbias2Vtes(Vsuper,Isuper_TES)
+    Vsuper_TES = Vsuper
+    for V in Vtes[rangemask]:
+        I = self.model_iv_super(V,C0,C1) + Ioffset_TES
+        Imodel.append(I)
         f_prime = -C1/V**2
-        R0 = Vtes/Ites
+        R0 = V/I
         G0 = self.conductance_func(f_prime)
-        Si = self.responsivity_func(Vtes,Ites,f_prime)
-        Li = self.etf_func(Vtes,Ites,f_prime)
+        Si = self.responsivity_func(V,I,f_prime)
+        Li = self.etf_func(V,I,f_prime)
         responsivitymodel.append(Si)
-        Vmodel.append(Vtes)
+        Vmodel.append(V)
         G0model.append(G0)
         ETFmodel.append(Li)
 
     # mixed region
-    range_min=self.bias_factor*Vsuper
-    range_max=self.bias_factor*Vnormal
-    dV=dVscale*(range_max-range_min)
-    V=range_min
-    vbias=np.arange(range_min,range_max,dV)
-    C0=fitparms[4] * 1e-6 # units of Amps
-    C1=fitparms[5] * 1e-6 # units of Amps/Volt
-    C2=fitparms[6] * 1e-6 # units of Amps/Volt^2
-    C3=fitparms[7] * 1e-6 # units of Amps/Volt^3
-    Inormal_TES=self.model_iv_mixed(V,C0,C1,C2,C3) + Ioffset_TES
-    Vnormal_TES=self.Vbias2Vtes(Vnormal,Inormal_TES)
-    for V in vbias:
-        Ites=self.model_iv_mixed(V,C0,C1,C2,C3) + Ioffset_TES
-        Imodel.append(Ites)
-        Vtes=self.Vbias2Vtes(V,Ites)
+    range_min = Vsuper
+    range_max = Vnormal
+    rangemask = (Vtes>=range_min) & (Vtes<=range_max)
+    dV = dVscale*(range_max-range_min)
+    V = range_min
+    C0 = fitparms[4] # units of Amps
+    C1 = fitparms[5] # units of Amps/Volt
+    C2 = fitparms[6] # units of Amps/Volt^2
+    C3 = fitparms[7] # units of Amps/Volt^3
+    Inormal_TES = self.model_iv_mixed(V,C0,C1,C2,C3) + Ioffset_TES
+    # Vnormal_TES = self.Vbias2Vtes(Vnormal,Inormal_TES)
+    Vnormal_TES = Vnormal
+    for V in Vtes[rangemask]:
+        I = self.model_iv_mixed(V,C0,C1,C2,C3) + Ioffset_TES
+        Imodel.append(I)
         f_prime = C1 + 2*C2*V + 3*C3*V**2
-        R0 = Vtes/Ites
+        R0 = V/I
         G0 = self.conductance_func(f_prime)
-        Si = self.responsivity_func(Vtes,Ites,f_prime)
-        Li = self.etf_func(Vtes,Ites,f_prime)
+        Si = self.responsivity_func(V,I,f_prime)
+        Li = self.etf_func(V,I,f_prime)
         responsivitymodel.append(Si)
-        Vmodel.append(Vtes)
+        Vmodel.append(V)
         G0model.append(G0)
         ETFmodel.append(Li)
         
     # normal region
-    range_min=self.bias_factor*Vnormal
-    range_max=self.bias_factor*self.max_bias
-    dV=dVscale*(range_max-range_min)
-    V=range_min
-    vbias=np.arange(range_min,range_max,dV)
-    C0=fitparms[8] * 1e-6 # units of Amps
-    C1=fitparms[9] * 1e-6 # units of Amps/Volt
-    for V in vbias:
-        Ites=self.model_iv_normal(V,C0,C1) + Ioffset_TES
-        Imodel.append(Ites)
-        Vtes=self.Vbias2Vtes(V,Ites)
+    range_min = Vnormal
+    range_max = Vtes.max()
+    rangemask = (Vtes>=range_min) & (Vtes<=range_max)
+    dV = dVscale*(range_max-range_min)
+    V = range_min
+    vbias = np.arange(range_min,range_max,dV)
+    C0 = fitparms[8] * 1e-6 # units of Amps
+    C1 = fitparms[9] * 1e-6 # units of Amps/Volt
+    for V in Vtes[rangemask]:
+        I = self.model_iv_normal(V,C0,C1) + Ioffset_TES
+        Imodel.append(I)
         f_prime = C1
-        R0 = Vtes/Ites
+        R0 = V/I
         G0 = self.conductance_func(f_prime)
-        Si = self.responsivity_func(Vtes,Ites,f_prime)
-        Li = self.etf_func(Vtes,Ites,f_prime)
+        Si = self.responsivity_func(V,I,f_prime)
+        Li = self.etf_func(V,I,f_prime)
         responsivitymodel.append(Si)
-        Vmodel.append(Vtes)
+        Vmodel.append(V)
         G0model.append(G0)
         ETFmodel.append(Li)
 
@@ -1469,22 +1492,17 @@ def calculate_responsivity(self,TES,npts_region=500,window_size=51,filter_sigma=
     G0model = np.array(G0model)
 
     # Now make the calculation based on the smoothed measurement, instead of using the model
-    istart,iend = self.selected_iv_curve(TES)
-    Ites = self.Ites(TES)[istart:iend]
-    Vtes = self.Vtes(TES)[istart:iend]
-    Vbias = self.vbias[istart:iend]
-    P=Ites*Vtes
     
     # make sure window_size is an odd number
     if window_size % 2 == 0:window_size+=1
-    window=np.hanning(window_size)
-    Ismooth=np.convolve(window/window.sum(),Ites,mode='valid')
-    Vsmooth=Vtes[window_size//2:-window_size//2]
+    window = np.hanning(window_size)
+    Ismooth = np.convolve(window/window.sum(),Ites,mode='valid')
+    Vsmooth = Vtes[window_size//2:-window_size//2]
     if Vsmooth.size != Ismooth.size:
-        npts_diff=Vsmooth.size-Ismooth.size
+        npts_diff = Vsmooth.size-Ismooth.size
         self.debugmsg('applying correction for unequal windows: npts_diff=%i' % npts_diff)
-        Vsmooth=Vtes[npts_diff+window_size//2:-window_size//2]
-    npts_smooth=Vsmooth.size
+        Vsmooth = Vtes[npts_diff+window_size//2:-window_size//2]
+    npts_smooth = Vsmooth.size
     G0 = np.gradient(Ismooth,Vsmooth)
     Z0 = 1/G0
     R0 = Vsmooth/Ismooth
@@ -1493,9 +1511,9 @@ def calculate_responsivity(self,TES,npts_region=500,window_size=51,filter_sigma=
     ETF = (Z0-R0)/(Z0+R0)
     
     self.debugmsg('min(G0model),max(G0model)=%.4e,%.4e' % (min(G0model),max(G0model)))
-    bias,Imodel_intrinsic=self.fitted_iv_curve(TES)
-    Imodel_intrinsic*=1.0e-6
-    Pmodel=Imodel_intrinsic*Vtes
+    V,Imodel_intrinsic = self.fitted_iv_curve(TES)
+    #Imodel_intrinsic*=1.0e-6
+    Pmodel = Imodel_intrinsic*Vtes
 
     retval={}
     retval['TES'] = TES
@@ -1522,7 +1540,7 @@ def calculate_responsivity(self,TES,npts_region=500,window_size=51,filter_sigma=
     retval['responsivity'] = responsivity
 
     retval['Pmodel'] = Pmodel
-    retval['P'] = P
+    retval['P'] = Ptes
 
     retval['G0'] = G0
     retval['G0model'] = G0model
@@ -1543,7 +1561,6 @@ def plot_fom(self,response=None,fom='responsivity',
     plot the Figure of Merit:  responsivity or ETF or G0 or Z0
     the item plotted is given by the fom keyword
     '''
-
     if response is None:
         response = self.calculate_responsivity(TES,npts_region,window_size,filter_sigma)
 
@@ -1558,29 +1575,30 @@ def plot_fom(self,response=None,fom='responsivity',
     asic = response['asic']
     
     # rescale V axis to uV
-    Vmodel = response['Vmodel']*1e6
-    Vsuper_TES = response['Vsuper_TES']*1e6
-    Vnormal_TES = response['Vnormal_TES']*1.0e6
+    Vmodel = response['Vmodel']
+    Vsuper_TES = response['Vsuper_TES']
+    Vnormal_TES = response['Vnormal_TES']
 
     npts_smooth = response['npts_smooth']
-    Vsmooth = response['Vsmooth']*1e6
+    Vsmooth = response['Vsmooth']
     Vtes = response['Vtes']
     Ismooth = response['Ismooth']
     Vbias = response['Vbias']
     Vturnover_TES = response['Vturnover_TES']
 
-    ttl=str('QUBIC %s curve for TES#%3i (%s)' % (fom,TES,self.obsdate.strftime('%Y-%b-%d %H:%M UTC')))
+    ttl = 'QUBIC %s curve for TES#%3i (%s)' % (fom,TES,self.obsdate.strftime('%Y-%b-%d %H:%M UTC'))
     if self.temperature is None:
         tempstr='unknown'
     else:
-        tempstr=str('%.0f mK' % (1000*self.temperature))
-    subttl=str('Array %s, ASIC #%i, Pixel #%i, Temperature %s' % (self.detector_name,self.asic,tes2pix(TES,self.asic),tempstr))
+        tempstr = '%.0f mK' % (1000*self.temperature)
+    subttl = 'Array %s, ASIC #%i, Pixel #%i, Temperature %s' % (self.detector_name,self.asic,tes2pix(TES,self.asic),tempstr)
     if xwin: plt.ion()
     else: plt.ioff()
-    fig,ax=plt.subplots(1,1)
+    fig,ax = plt.subplots(1,1)
+    response['fig'] = fig
     figure_window_title(fig,ttl)
     fig.suptitle(ttl+'\n'+subttl,fontsize=16)
-    ax.set_xlabel('TES Voltage  /  $\\mu$V')
+    ax.set_xlabel('TES Voltage  /  V')
     if fom=='responsivity':
         lbl = 'S$_\\mathrm{i}$  /  A$\\cdot\\mathrm{W}^{-1}$'
     elif fom=='ETF':
@@ -1595,7 +1613,7 @@ def plot_fom(self,response=None,fom='responsivity',
         lbl = '%s' % fom
     ax.set_ylabel(lbl)
 
-    plot_xrange=max(Vmodel)-min(Vmodel)
+    plot_xrange = max(Vmodel)-min(Vmodel)
     ax.set_xlim([min(Vmodel)-0.1*plot_xrange,max(Vmodel)+0.1*plot_xrange])
 
     # filter out the noisy first part
@@ -1607,11 +1625,11 @@ def plot_fom(self,response=None,fom='responsivity',
     ax.plot(Vsmooth[start_idx:],response[fom][start_idx:],label='%s from data' % fom)
     
     # y axis limits
-    top=max(response[fom][start_idx:])
-    bot=min(response[fom][start_idx:])
-    if not rmin is None:bot=rmin
-    if not rmax is None:top=rmax
-    plot_yrange=top-bot
+    top = max(response[fom][start_idx:])
+    bot = min(response[fom][start_idx:])
+    if not rmin is None: bot = rmin
+    if not rmax is None: top = rmax
+    plot_yrange = top-bot
     ax.set_ylim([bot-0.1*plot_yrange,top+0.1*plot_yrange])
 
     # draw vertical lines showing the three regions
@@ -1640,8 +1658,8 @@ def plot_fom(self,response=None,fom='responsivity',
     
     pngname='TES%03i_%s_Array-%s_ASIC%i_%s.png'\
                 % (TES,fom,self.detector_name,self.asic,self.obsdate.strftime('%Y%m%dT%H%M%SUTC'))
-    pngname_fullpath=self.output_filename(pngname)
-    if isinstance(pngname_fullpath,str): plt.savefig(pngname_fullpath,format='png',dpi=100,bbox_inches='tight')
+    response['pngname'] = pngname
+    plt.savefig(pngname,format='png')
     if xwin: plt.show()
     else: plt.close('all')
 
@@ -1662,81 +1680,69 @@ def plot_ip(self,TES,xwin=True):
     istart,iend = self.selected_iv_curve(TES)
 
     # data
-    Ites = 1e6*self.Ites(TES)[istart:iend] # uA
-    Ptes = self.Ptes(TES)[istart:iend] # pW
+    Ites = self.Ites(TES)[istart:iend] # Amp
+    Ptes = self.Ptes(TES)[istart:iend] # Watt
 
     # model
-    bias,Imodel = self.fitted_iv_curve(TES)
-    Imodel = Imodel[istart:iend]
-    Vmodel = self.Vbias2Vtes(bias[istart:iend],Imodel)
-    Pmodel = Imodel*Vmodel*1e12 # pW
-    Imodel *= 1e6 # uA
+    Vmodel,Imodel = self.fitted_iv_curve(TES)
+    Imodel = Imodel
+    Pmodel = Imodel*Vmodel
 
     # turnover
     Pturnover=None
     Vturnover=self.turnover(TES)
     Iturnover=self.Iturnover(TES)
-    if not Vturnover is None and not Iturnover is None:
-        Vturnover_TES=self.Vbias2Vtes(Vturnover,Iturnover*1e-6)
-        Pturnover=Iturnover*Vturnover_TES*1e6 # pW
 
     # bias voltage at boundary between super region and overlap region
     Vsuper = filterinfo['fit']['Vsuper']
     Isuper = filterinfo['fit']['Isuper']
-    Psuper=None
-    if not Vsuper is None and not Isuper is None:
-        Vsuper_TES=self.Vbias2Vtes(Vsuper,Isuper*1e-6)
-        Psuper=Isuper*Vsuper_TES*1e6 # pW
+    Psuper = Isuper*Vsuper
 
     # bias voltage at boundary between overlap region and normal region
-    Vnormal=filterinfo['fit']['Vnormal']
+    Vnormal = filterinfo['fit']['Vnormal']
     Inormal = filterinfo['fit']['Inormal']
-    Pnormal=None
-    if not Vnormal is None and not Inormal is None:
-        Vnormal_TES=self.Vbias2Vtes(Vnormal,Inormal*1e-6)
-        Pnormal=Inormal*Vnormal_TES*1e6 # pW
-
+    Pnormal = Inormal*Vnormal
     
-    Imin=min(Ites)
-    Imax=max(Ites)
-    Ispan=Imax-Imin
-    plot_Imin=Imin-0.2*Ispan
-    plot_Imax=Imax+0.2*Ispan
+    Imin = min(Ites)
+    Imax = max(Ites)
+    Ispan = Imax-Imin
+    plot_Imin = Imin-0.2*Ispan
+    plot_Imax = Imax+0.2*Ispan
     
-    Pmin=min(Ptes)
-    Pmax=max(Ptes)
-    Pspan=Pmax-Pmin
-    plot_Pmin=Pmin-0.05*Pspan
-    plot_Pmax=Pmax+0.2*Pspan
+    Pmin = min(Ptes)
+    Pmax = max(Ptes)
+    Pspan = Pmax-Pmin
+    plot_Pmin = Pmin-0.05*Pspan
+    plot_Pmax = Pmax+0.2*Pspan
     
-    ttl=str('QUBIC I-P curve for TES#%3i (%s)' % (TES,self.obsdate.strftime('%Y-%b-%d %H:%M UTC')))
+    ttl = str('QUBIC I-P curve for TES#%3i (%s)' % (TES,self.obsdate.strftime('%Y-%b-%d %H:%M UTC')))
     if self.temperature is None:
-        tempstr='unknown'
+        tempstr = 'unknown'
     else:
-        tempstr=str('%.0f mK' % (1000*self.temperature))
-    subttl=str('Array %s, ASIC #%i, Pixel #%i, Temperature %s' % (self.detector_name,self.asic,tes2pix(TES,self.asic),tempstr))
+        tempstr = str('%.0f mK' % (1000*self.temperature))
+    subttl = str('Array %s, ASIC #%i, Pixel #%i, Temperature %s' % (self.detector_name,self.asic,tes2pix(TES,self.asic),tempstr))
     if xwin: plt.ion()
     else: plt.ioff()
-    fig,ax=plt.subplots(1,1)
+    fig,ax = plt.subplots(1,1)
     figure_window_title(fig,ttl)
     fig.suptitle(ttl+'\n'+subttl,fontsize=16)
-    ax.set_xlabel('P$_\\mathrm{TES}$  /  pW')
-    ax.set_ylabel('I$_\\mathrm{TES}$  /  $\\mu$A')
+    ax.set_xlabel('P$_\\mathrm{TES}$  /  Watt')
+    ax.set_ylabel('I$_\\mathrm{TES}$  /  Amp')
 
     ax.plot(Ptes,Ites,label='data')
     ax.plot(Pmodel,Imodel,label='model')
 
     # show turnover
     if not Pturnover is None:
-        turnover_label='I$_\\mathrm{turnover}$=%.3f$\\mu$A, P$_\\mathrm{turnover}$=%.3fpW' % (Iturnover,Pturnover)
+        turnover_label = 'I$_\\mathrm{turnover}$=%.3f$\\mu$A, P$_\\mathrm{turnover}$=%.3fpW' % (Iturnover,Pturnover)
         ax.plot([Pturnover,Pturnover],[plot_Imin,Iturnover],linestyle='dashed',color='red',label=turnover_label)
         ax.plot([plot_Pmin,Pturnover],[Iturnover,Iturnover],linestyle='dashed',color='red')
 
     # show boundaries
-    if not Psuper is None:
+    if Psuper is not None:
         ax.plot([Psuper,Psuper],[plot_Imin,plot_Imax],linestyle='dashed',color='green')
         plt.text(Psuper,plot_Imax,'Superconducting  \nregion  ',ha='right',va='top',fontsize=10,color='green')
-    if not Pnormal is None:
+    if Pnormal is not None:
         ax.plot([Pnormal,Pnormal],[plot_Imin,plot_Imax],linestyle='dashed',color='green')
         plt.text(Pnormal,plot_Imax,'  Normal\n  region',ha='left',va='top',fontsize=10,color='green')
         
@@ -1744,45 +1750,57 @@ def plot_ip(self,TES,xwin=True):
     ax.set_ylim([plot_Imin,plot_Imax])
     ax.legend()
     
-    pngname=str('TES%03i_IP_array-%s_ASIC%i_%s.png' % (TES,self.detector_name,self.asic,self.obsdate.strftime('%Y%m%dT%H%M%SUTC')))
-    pngname_fullpath=self.output_filename(pngname)
-    if isinstance(pngname_fullpath,str): plt.savefig(pngname_fullpath,format='png',dpi=100,bbox_inches='tight')
+    pngname = 'TES%03i_IP_array-%s_ASIC%i_%s.png' % (TES,self.detector_name,self.asic,self.obsdate.strftime('%Y%m%dT%H%M%SUTC'))
+    plt.savefig(pngname,format='png')
     if xwin: plt.show()
     else: plt.close('all')
     return fig,ax
 
 def filter_iv(self,TES,
-              R1adjust=1.0,
-              R1_limit=10.0,
-              residual_limit=3.0,
-              abs_amplitude_limit=0.01,
-              rel_amplitude_limit=0.1,
-              bias_margin=0.0,
-              ignore_turnover=False,
+              R1adjust=None,
+              R1_limit=None,
+              residual_limit=None,
+              abs_amplitude_limit=None,
+              rel_amplitude_limit=None,
+              bias_margin=None,
+              ignore_turnover=None,
               jumplimit=None,
               curve_index=None,
-              fitfunction='COMBINED',
+              fitfunction=None,
               Vsuper=None,
               Vnormal=None,
               istart=None,
               iend=None,
-              flip=False):
+              flip=None):
     '''
     determine if this is a good TES from the I-V curve
     '''
-    self.TES=TES # in case we use the model which requires known Vturnover (see fit_iv)
-    TES_idx=TES_index(TES)
+
+    ### defaults:  We do it this way so that higher level functions can put None ###
+    ###            see filter_iv_all() here and in fpmethods
+    if R1adjust is None: R1adjust = 1.0
+    if R1_limit is None: R1_limit = 10.0
+    if residual_limit is None: residual_limit = 3.0
+    if abs_amplitude_limit is None: abs_amplitude_limit = 0.01e-06
+    if rel_amplitude_limit is None: rel_amplitude_limit = 0.1e-06
+    if bias_margin is None: bias_margin = 0.0
+    if fitfunction is None: fitfunction = 'COMBINED'
+    if flip is None: flip = True # new default: 2026-12-13 14:48:17
+    if ignore_turnover is None: ignore_turnover = False
+    
+    self.TES = TES # in case we use the model which requires known Vturnover (see fit_iv)
+    TES_idx = TES_index(TES)
 
     # reset the filterinfo to avoid confusion regarding offset used in Ites and Vtes
     self.assign_filterinfo(TES,None)
     
     # dictionary to return stuff
-    ret={}
-    ret['R1adjust']=R1adjust
+    ret = {}
+    ret['R1adjust'] = R1adjust
     self.debugmsg('filter_iv() : R1adjust=%f' % R1adjust)
-    ret['TES']=TES
-    ret['is_good']=True
-    ret['comment']='no comment'
+    ret['TES'] = TES
+    ret['is_good'] = True
+    ret['comment'] = 'no comment'
     ret['ignore_turnover'] = ignore_turnover
     ret['flip'] = flip
 
@@ -1793,8 +1811,7 @@ def filter_iv(self,TES,
     ret['residual'] = residual
     offset = fit['offset']
     ret['offset'] = offset
-    ADU = self.adu[TES_idx,:]
-    Iadjusted = self.ADU2I(ADU,offset=offset,R1adjust=R1adjust,flip=flip)
+    Ites = self.Ites(TES)
     ret['turnover'] = fit['turnover']
     R1 = fit['R1']
     ret['R1'] = R1
@@ -1805,45 +1822,45 @@ def filter_iv(self,TES,
 
     # negative normal resistance is bad
     if R1<0.0:
-        ret['is_good']=False
-        ret['comment']='negative normal resistance'
+        ret['is_good'] = False
+        ret['comment'] = 'negative normal resistance'
         return self.assign_filterinfo(TES,ret)
 
     # big normal resistance is bad
     if R1>R1_limit:
-        ret['is_good']=False
-        ret['comment']='high normal resistance'
+        ret['is_good'] = False
+        ret['comment'] = 'high normal resistance'
         return self.assign_filterinfo(TES,ret)
     
     # is it a good fit?
     if residual>residual_limit:
-        ret['is_good']=False
-        ret['comment']='bad poly fit'
+        ret['is_good'] = False
+        ret['comment'] = 'bad poly fit'
         return self.assign_filterinfo(TES,ret)
     
     # small amplitude is rejected
     # we use the best curve as determined by the fit unless curve_index was specified
-    curve_index=fit['curve index']
-    npts=fit['npts_curve']
-    istart=npts*curve_index
-    iend=npts*(curve_index+1)
-    meanval=Iadjusted[istart:iend].mean()
-    maxval=max(Iadjusted[istart:iend])
-    minval=min(Iadjusted[istart:iend])
-    spread=abs(maxval-minval)
+    curve_index = fit['curve index']
+    npts = fit['npts_curve']
+    istart = npts*curve_index
+    iend = npts*(curve_index+1)
+    meanval = Ites[istart:iend].mean()
+    maxval = max(Ites[istart:iend])
+    minval = min(Ites[istart:iend])
+    spread = abs(maxval-minval)
     self.debugmsg('maxval=%f, minval=%f, abs amplitude=%f' % (maxval,minval,spread))
-    ret['abs_amplitude']=spread
+    ret['abs_amplitude'] = spread
     if spread<abs_amplitude_limit:
-        ret['is_good']=False
-        ret['comment']='current too low'
+        ret['is_good'] = False
+        ret['comment'] = 'current too low'
         return self.assign_filterinfo(TES,ret)
         
     # peak to peak amplitude
-    rel_amplitude=abs(spread/meanval)
-    ret['rel_amplitude']=rel_amplitude
+    rel_amplitude = abs(spread/meanval)
+    ret['rel_amplitude'] = rel_amplitude
     if rel_amplitude<rel_amplitude_limit:
-        ret['is_good']=False
-        ret['comment']='current peak-to-peak too small'
+        ret['is_good'] = False
+        ret['comment'] = 'current peak-to-peak too small'
         return self.assign_filterinfo(TES,ret)
 
     # check for valid turnover, unless asked to ignore it
@@ -1851,21 +1868,23 @@ def filter_iv(self,TES,
     if not ignore_turnover:
         # do we find a valid turnover for the Vbias?
         if fit['turning'] is None or fit['turnover'] is None:
-            ret['is_good']=False
-            ret['comment']='no turnover'
+            ret['is_good'] = False
+            ret['comment'] = 'no turnover'
             return self.assign_filterinfo(TES,ret)
 
         # is the operational point (the turnover) within the acceptable range?
-        if ret['turnover']<self.bias_factor*self.min_bias+bias_margin or ret['turnover']>self.bias_factor*self.max_bias-bias_margin:
-            ret['is_good']=False
-            ret['comment']='operation point outside acceptable range'
+        acceptable_Vtes_min = 1e-6*(self.bias_factor*self.min_bias+bias_margin)
+        acceptable_Vtes_max = 1e-6*(self.bias_factor*self.max_bias-bias_margin)
+        if ret['turnover']<acceptable_Vtes_min or ret['turnover']>acceptable_Vtes_max:
+            ret['is_good'] = False
+            ret['comment'] = 'operation point outside acceptable range'
             return self.assign_filterinfo(TES,ret)
 
         # do we have both turning points within the bias range?
         # maybe I should delete this filter
         #if fit['turnings within range']>1:
-        #    ret['is_good']=False
-        #    ret['comment']='bad I-V profile'
+        #    ret['is_good'] = False
+        #    ret['comment'] = 'bad I-V profile'
         #    return self.assign_filterinfo(TES,ret)
     
     
@@ -1873,20 +1892,20 @@ def filter_iv(self,TES,
     return self.assign_filterinfo(TES,ret)
 
 def filter_iv_all(self,
-                  R1adjust=1.0,
-                  R1_limit=10,
-                  residual_limit=3.0,
-                  abs_amplitude_limit=0.01,
-                  rel_amplitude_limit=0.1,
-                  ignore_turnover=False,
-                  bias_margin=0.2,
+                  R1adjust=None,
+                  R1_limit=None,
+                  residual_limit=None,
+                  abs_amplitude_limit=None,
+                  rel_amplitude_limit=None,
+                  ignore_turnover=None,
+                  bias_margin=None,
                   jumplimit=None,
-                  fitfunction='COMBINED',
+                  fitfunction=None,
                   Vsuper=None,
                   Vnormal=None,
                   istart=None,
                   iend=None,
-                  flip=False):
+                  flip=None):
     '''
     find which TES are good
     '''
@@ -1898,11 +1917,14 @@ def filter_iv_all(self,
     filtersummary=[]
 
     # assign the R1 adjustment for each TES
-    R1adjust_vector=np.ones(self.NPIXELS)
     if R1adjust is None:R1adjust=1.0
     if isinstance(R1adjust,float) or isinstance(R1adjust,int):
-        for idx in range(self.NPIXELS):R1adjust_vector[idx]=R1adjust
-    elif len(R1adjust)==self.NPIXELS:R1adjust_vector=R1adjust
+        R1adjust_vector = R1adjust*np.ones(self.NPIXELS)
+    elif len(R1adjust)==self.NPIXELS:
+        R1adjust_vector = R1adjust
+    else:
+        R1adjust_vector = np.ones(self.NPIXELS)
+        self.printmsg('WARNING! filter_iv_all():  Inappropriate value for R1adjust: %s' % str(R1adjust),verbosity=2)
         
     # go through each filter.  Jump out and examine the next I-V curve as soon as a bad I-V is found
     for TES_idx in range(self.NPIXELS):
@@ -1956,10 +1978,25 @@ def read_filter(self):
     h = open(picklename,'rb')
     filtersummary = pickle.load(h,encoding='latin1')
     h.close()
+
+    # 2026-12-11 10:43:02 major change:  I-V curves are plotted against Vtes rather than Vbias
+    # earlier filterinfo is not compatible
+
+    # 2023-02-23 17:38:55 "flip" was introduced
     # make sure all keys exist, in case the saved file pre-dates changes (for example 'flip')
     for filterinfo in filtersummary:
+        if 'fit' not in filterinfo.keys():
+            self.printmsg('%s: fit information missing.' % picklename)
+            return None
+            
+        if 'istart' not in filterinfo['fit'].keys():
+            self.printmsg('%s: Incompatible I-V filter file.  This was saved before 2026-12-11' % picklename)
+            return None
+        
         if 'flip' not in filterinfo.keys():
             filterinfo['flip'] = False
+
+            
     self.filtersummary = filtersummary
     return True
 
@@ -2071,16 +2108,12 @@ def make_iv_tex_report(self,tableonly=False):
 
     observer=self.observer.replace('<','$<$').replace('>','$>$')
     
-    texfilename=str('TES_IV_array-%s_ASIC%i_%s.tex' % (self.detector_name,self.asic,self.obsdate.strftime('%Y%m%dT%H%M%SUTC')))
-    texfilename_fullpath=self.output_filename(texfilename)
-    if not isinstance(texfilename_fullpath,str):
-        print('ERROR! Not possible to write tex file.')
-        return None
+    texfilename = 'TES_IV_array-%s_ASIC%i_%s.tex' % (self.detector_name,self.asic,self.obsdate.strftime('%Y%m%dT%H%M%SUTC'))
 
     cfibre_ack = 'The carbon fibre measurements are from Sophie Henrot Versill\\a\'e, see \\url{http://qubic.in2p3.fr/wiki/pmwiki.php/TD/P73TestWithACarbonFiberSource}.\\\\\n'
     openloop_ack = 'Results of the open loop test and the room temperature measurements are from Damien Pr\\^ele\\\\\n'
     
-    h=open(texfilename_fullpath,'w')
+    h=open(texfilename,'w')
     h.write('%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%\n')
     h.write('%%%%% WARNING!  Automatically generated file.  Do not edit! %%%%%\n')
     h.write('%%%%% This file could be overwritten                        %%%%%\n')
@@ -2230,7 +2263,7 @@ def make_iv_tex_report(self,tableonly=False):
     if tableonly:
         h.write('\n\n\\end{document}\n')
         h.close()
-        return texfilename_fullpath
+        return texfilename
 
     h.write('\n\\noindent')
 
@@ -2258,7 +2291,7 @@ def make_iv_tex_report(self,tableonly=False):
     
     h.write('\n\n\\end{document}\n')
     h.close()
-    return texfilename_fullpath
+    return texfilename
 
 
 def make_iv_report(self):
@@ -2268,7 +2301,7 @@ def make_iv_report(self):
     if not self.exist_iv_data():return None
 
     # plot all the I-V in the focal-plane map
-    self.plot_iv_physical_layout(xwin=False)
+    self.plot_iv_focalplane(xwin=False)
 
     # plot all the good I-V curves on a single plot
     self.plot_iv_all(selection=self.is_good_iv(),xwin=False)
@@ -2346,7 +2379,7 @@ def assign_filterinfo(self,TES,filterinfo):
     '''
     assign the dictionary of filter info to the filtersummary list
     '''
-    self.filtersummary[TES_index(TES)]=filterinfo
+    self.filtersummary[TES_index(TES)] = filterinfo
     return filterinfo
     
 def is_good_iv(self,TES=None):
@@ -2395,15 +2428,15 @@ def turnover(self,TES=None):
     return the turnover (operation) voltage for the TES
     if TES is None, return a list for all the TES
     '''
-    filterinfo=self.filterinfo(TES)
+    filterinfo = self.filterinfo(TES)
     if filterinfo is None:return None
         
     if TES is None:
-        filtersummary=filterinfo
-        turnover=[]
+        filtersummary = filterinfo
+        turnover_list = []
         for finfo in filtersummary:
-            turnover.append(finfo['fit']['turnover'])
-        return turnover
+            turnover_list.append(finfo['fit']['turnover'])
+        return np.array(turnover_list)
     return filterinfo['fit']['turnover']
 
 def Iturnover(self,TES=None):
@@ -2423,31 +2456,39 @@ def offset(self,TES=None):
     return the offset current for the TES
     if TES is None, return a list for all the TES
     '''
-    filterinfo=self.filterinfo(TES)
-    if filterinfo is None:return 0.0
-        
+    # if no TES is specified, return the whole list
     if TES is None:
-        filtersummary=filterinfo
-        offset=[]
-        for finfo in filtersummary:
-            offset.append(finfo['fit']['offset'])
-        return offset
-    return filterinfo['fit']['offset']
+        offset_vector = np.zeros(self.NPIXELS,dtype=float)
+        # if no offset defined, return 0.0 for each
+        for TES_idx in range(self.NPIXELS):
+            f = self.filtersummary[TES_idx]
+            if (f is not None) and ('offset' in f.keys()):
+                offset_vector[TES_idx] = f['offset']
+        return offset_vector
+
+    # if not a valid TES, return None
+    if TES<1 or TES>self.NPIXELS:
+        print('please enter a valid TES number between 1 and %i.' % self.NPIXELS)
+        return None
+
+    # if filter has not been run, return 1.0
+    f = self.filtersummary[TES_index(TES)]
+    if f is not None and 'offset' in f.keys():
+        return self.filtersummary[TES_index(TES)]['offset']
+    return 0.0
 
 def R1adjust(self,TES=None):
     '''
     return the R1 adjustment if any
     '''
-    if not self.exist_iv_data():return None
-
     # if no TES is specified, return the whole list
     if TES is None:
-        R1adjust_vector=np.ones(self.NPIXELS)
+        R1adjust_vector = np.ones(self.NPIXELS)
         # if no R1adjust defined, return 1.0 for each
         for TES_idx in range(self.NPIXELS):
-            f=self.filtersummary[TES_idx]
-            if (not f is None) and ('R1adjust' in f.keys()):
-                R1adjust_vector[TES_idx]=f['R1adjust']
+            f = self.filtersummary[TES_idx]
+            if (f is not None) and ('R1adjust' in f.keys()):
+                R1adjust_vector[TES_idx] = f['R1adjust']
         return R1adjust_vector
 
     # if not a valid TES, return None
@@ -2456,10 +2497,8 @@ def R1adjust(self,TES=None):
         return None
 
     # if filter has not been run, return 1.0
-    f=self.filtersummary[TES_index(TES)]
-    if f is None: return 1.0
-
-    if 'R1adjust' in f.keys():
+    f = self.filtersummary[TES_index(TES)]
+    if f is not None and 'R1adjust' in f.keys():
         return self.filtersummary[TES_index(TES)]['R1adjust']
     return 1.0
 
@@ -2469,14 +2508,14 @@ def R1(self,TES=None):
     return the dynamic normal resistance for the TES
     if TES is None, return a list for all the TES
     '''
-    filterinfo=self.filterinfo(TES)
+    filterinfo = self.filterinfo(TES) # Note that filterinfo() will run the filter if not already done!
     if filterinfo is None:return None
     if TES is None:
         filtersummary=filterinfo
         R1=[]
         for finfo in filtersummary:
             R1.append(finfo['fit']['R1'])
-        return R1
+        return np.array(R1)
     return filterinfo['fit']['R1']
 
 def Rn(self,TES=None):
@@ -2497,9 +2536,9 @@ def selected_iv_curve(self,TES):
     else:
         curve_index=filterinfo['fit']['best curve index']
 
-    npts_curve=filterinfo['fit']['npts_curve']
-    istart=curve_index*npts_curve
-    iend=istart+npts_curve
+    npts_curve = filterinfo['fit']['npts_curve']
+    istart = filterinfo['fit']['istart'] + curve_index*npts_curve
+    iend = istart+npts_curve
     return (istart,iend)
 
 def best_iv_curve(self,TES=None):
@@ -2528,37 +2567,6 @@ def best_iv_curve(self,TES=None):
         I_best.append(Ites)
         
     return np.array((V_best,I_best))
-        
-def Ites(self,TES):
-    '''
-    return the TES current in Amps (not in microAmps)
-    '''
-    filterinfo=self.filterinfo(TES)
-    if filterinfo is None:return None
-    
-    Ites = self.adjusted_iv(TES) # Amps
-    return Ites
-
-def Vtes(self,TES):
-    '''
-    return the Vtes
-    '''
-    Ites=self.Ites(TES)
-    if not isinstance(Ites,np.ndarray):return None
-    
-    Vtes=self.Vbias2Vtes(self.vbias*self.bias_factor,Ites)
-    return Vtes
-
-def Ptes(self,TES):
-    '''
-    return the power on the TES as a function of bias
-    '''
-    filterinfo = self.filterinfo(TES)
-    if filterinfo is None:return None
-    
-    Ptes = self.Ites(TES)*self.Vtes(TES)*1e6 # pW
-    return Ptes
-
 
 def Rn_ratio(self,TES):
     '''

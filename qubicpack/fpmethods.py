@@ -300,7 +300,7 @@ def args_ok(self,TES=None,asic=None,allow_multiple_TES=False,asic_only_required=
 
     self.printmsg('DEBUG: type(asic) should be int: %s' % (type(asic)),verbosity=5)
     if asic<=0:
-        self.printmsg('Please give a valid asic number')
+        self.printmsg('Please give a valid asic number:  asic=%i' % asic)
         return None
 
     if asic>len(self.asic_list) or self.asic_list[asic_idx] is None or not self.asic_list[asic_idx].exist_timeline_data():
@@ -311,7 +311,7 @@ def args_ok(self,TES=None,asic=None,allow_multiple_TES=False,asic_only_required=
         return (None,asic)
     
     if TES < 1:
-        self.printmsg('Please give a valid TES number')
+        self.printmsg('Please give a valid TES number:  TES=%i' % TES)
         return None
 
     TESidx = TESidx % NPIXELS
@@ -960,6 +960,7 @@ def plot_iv_focalplane(self,labels=True,xwin=True):
     ngood = []
     tot_ngood = 0
     tot_npixels = 0
+    lutminmax_list = []
     for idx,asic_obj in enumerate(self.asic_list):
         if asic_obj is None: continue
         if not asic_obj.exist_iv_data(): continue
@@ -991,6 +992,14 @@ def plot_iv_focalplane(self,labels=True,xwin=True):
             subttl_list.append('%i flagged as bad pixels : yield = %.1f%%' %
                                (asic_obj.NPIXELS-ngood,100.0*ngood/asic_obj.NPIXELS))
         tot_npixels += asic_obj.NPIXELS
+
+        # determine LUT min/max from good pixels only
+        good_mask = asic_obj.is_good_iv()
+        lutminmax_list.append(args[keybg][good_mask].min())
+        lutminmax_list.append(args[keybg][good_mask].max())
+
+    args['lutmin'] = min(lutminmax_list)
+    args['lutmax'] = max(lutminmax_list)
 
     if tot_npixels>0:
         subttl_list.append('overall yield %i/%i = %.1f%%' % (tot_ngood,tot_npixels,100.0*tot_ngood/tot_npixels))
@@ -1027,20 +1036,20 @@ def is_good(self):
     
     
 def filter_iv_all(self,
-                  R1adjust=1.0,
-                  R1_limit=10,
-                  residual_limit=3.0,
-                  abs_amplitude_limit=0.01,
-                  rel_amplitude_limit=0.1,
-                  bias_margin=-3,
-                  ignore_turnover=False,
+                  R1adjust=None,
+                  R1_limit=None,
+                  residual_limit=None,
+                  abs_amplitude_limit=None,
+                  rel_amplitude_limit=None,
+                  bias_margin=None,
+                  ignore_turnover=None,
                   jumplimit=None,
-                  fitfunction='COMBINED',
+                  fitfunction=None,
                   Vsuper=None,
                   Vnormal=None,
                   istart=None,
                   iend=None,
-                  flip=False):
+                  flip=None):
     '''
     find which TES are good
     '''
@@ -1063,7 +1072,15 @@ def filter_iv_all(self,
                                    flip=flip)
 
     return
-    
+
+def save_iv_filter(self):
+    '''
+    save the I-V figure of merit filter results
+    '''
+    for asic_obj in self.asic_list:
+        if asic_obj is None: continue
+        asic_obj.save_filter()
+    return
 
 def make_iv_tex_report(self,tableonly=False):
     '''

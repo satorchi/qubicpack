@@ -353,18 +353,17 @@ def plot_TES_temperature_curves(fplist,TES,asic,plot='I',xwin=True,lutmin=0.32,l
     if plot.upper()[0]=='R':
         plot_type='R'
         pngname='QUBIC_Array-%s_TES%03i_ASIC%i_R-V_Temperatures_%s.png' % (detector_name,TES,asic,fname_datestr)
-        #xlabel='P$_{TES}$ / $p$W'
-        xlabel='V$_{bias}$ / V'
+        xlabel='V$_{TES}$ / V'
         ylabel='$\\frac{R_\\mathrm{TES}}{R_\\mathrm{normal}}$ / %'
     elif plot.upper()[0]=='P':
         plot_type='P'
         pngname='QUBIC_Array-%s_TES%03i_ASIC%i_P-V_Temperatures_%s.png' % (detector_name,TES,asic,fname_datestr)
-        xlabel='V$_{bias}$ / V'
+        xlabel='V$_{TES}$ / $\\mu$V'
         ylabel='P$_{TES}$ / $p$W'
     else:
         plot_type='I'
         pngname='QUBIC_Array-%s_TES%03i_ASIC%i_I-V_Temperatures_%s.png' % (detector_name,TES,asic,fname_datestr)
-        xlabel='V$_{bias}$ / V'
+        xlabel='V$_{TES}$ / $\\mu$V'
         ylabel='I$_{TES}$ / $\\mu$A'
         
     ttl='QUBIC Array %s ASIC %i TES%03i at Different Temperatures\nmeasurements from %s' % (detector_name,asic,TES,datadate_str)
@@ -380,8 +379,6 @@ def plot_TES_temperature_curves(fplist,TES,asic,plot='I',xwin=True,lutmin=0.32,l
     plt.xlabel(xlabel)
     plt.ylabel(ylabel)
 
-    min_bias=1000.
-    max_bias=-1000.
     min_Rn_ratio=1000.
     max_Rn_ratio=-1000.
     min_P=1000.
@@ -399,15 +396,10 @@ def plot_TES_temperature_curves(fplist,TES,asic,plot='I',xwin=True,lutmin=0.32,l
             continue
         istart,iend = startend
 
-        Iadjusted = go.adjusted_iv(TES)
-        I = Iadjusted[istart:iend]
-        bias = go.bias_factor*go.vbias[istart:iend]
-
-
         # power calculation
-        Ites=go.Ites(TES)[istart:iend]
-        Vtes=go.Vtes(TES)[istart:iend]
-        Ptes=go.Ptes(TES)[istart:iend]
+        Ites = 1e6*go.Ites(TES)[istart:iend]
+        Vtes = 1e6*go.Vtes(TES)[istart:iend]
+        Ptes = 1e12*go.Ptes(TES)[istart:iend]
 
         if plot_type=='R':
             # plot normal resistance vs power
@@ -417,34 +409,29 @@ def plot_TES_temperature_curves(fplist,TES,asic,plot='I',xwin=True,lutmin=0.32,l
                 if max(Rn_ratio)>max_Rn_ratio:max_Rn_ratio=max(Rn_ratio)
                 Pbias=go.Pbias(TES)
                 lbl+=', P$_\\mathrm{bias}=$%.2f pW' % Pbias                
-                #plt.plot(Ptes,Rn_ratio,label=lbl)
-                plt.plot(bias,Rn_ratio,label=lbl,color=colour)
+                plt.plot(Ptes,Rn_ratio,label=lbl,color=colour)
         elif plot_type=='P':
-            # plot power vs bias
-            plt.plot(bias,Ptes,label=lbl,color=colour)
+            # plot power vs Vtes
+            plt.plot(Vtes,Ptes,label=lbl,color=colour)
         else:
-            # plot current vs bias
-            plt.plot(bias,I,label=lbl,color=colour)
+            # plot current vs Vtes
+            plt.plot(Vtes,Ites,label=lbl,color=colour)
 
-        if min(bias)<min_bias:min_bias=min(bias)
-        if max(bias)>max_bias:max_bias=max(bias)        
-        if min(Ptes)<min_P:min_P=min(Ptes)
-        if max(Ptes)>max_P:max_P=max(Ptes)        
+        if min(Ptes)<min_P: min_P = min(Ptes)
+        if max(Ptes)>max_P: max_P = max(Ptes)        
 
     if plot_type=='R':
-        xmin=min_P
-        xmax=max_P
-        xmin=min_bias
-        xmax=max_bias
+        xmin = min_P
+        xmax = max_P
         # draw the line at 90% Rn
         plt.plot([xmin,xmax],[90,90],color='black',linestyle='dashed',linewidth=3)
         
     else:
-        xmin=min_bias
-        xmax=max_bias
+        xmin = Vtes.min()
+        xmax = Vtes.max()
         
-    span=xmax-xmin
-    plot_xlim=(xmin-0.05*span,xmax+0.35*span)
+    span = xmax-xmin
+    plot_xlim = (xmin-0.05*span,xmax+0.35*span)
     
     ax=plt.gca()
     ax.set_xlim(plot_xlim)
@@ -683,18 +670,18 @@ def calculate_TES_NEP(fplist,TES,asic,p0=None,T0_limit=0.7,n_limit=8,mean_istart
         istart,iend = go.selected_iv_curve(TES)
         npts = iend-istart
 
-        Iadjusted = go.adjusted_iv(TES)
-        I = Iadjusted[istart:iend]
+        Ites = go.Ites(TES)
+        I = Ites[istart:iend]
         if 'Iturnover' in filterinfo['fit'].keys() and filterinfo['fit']['Iturnover'] is not None:
-            Iturnover = 1e-6*filterinfo['fit']['Iturnover']
+            Iturnover = filterinfo['fit']['Iturnover']
         else:
-            Iturnover = 1e-6*I.min()
+            Iturnover = I.min()
             
         Tbath = go.temperature
         Ptes = go.Ptes(TES)[istart:iend] #MP
-        Vbias = go.vbias[istart:iend]
+        Vbias = go.timeline_vbias[istart:iend]
         Vtes_turnover = go.Rshunt*(go.turnover(TES)/go.Rbias-Iturnover)
-        all_P.append(Ptes.mean()*1e-12)
+        all_P.append(Ptes.mean())
         all_T.append(Tbath)
         obsdates.append(go.obsdate)
 
@@ -727,7 +714,7 @@ def calculate_TES_NEP(fplist,TES,asic,p0=None,T0_limit=0.7,n_limit=8,mean_istart
         '''
         
         if Pbeg>0.0:
-            P.append(Pbeg*1e-12)
+            P.append(Pbeg)
             T.append(Tbath)
 
     P = np.array(P)
@@ -1378,16 +1365,17 @@ def rt_analysis(fplist,TES,asic,xwin=True):
     asic_idx = asic - 1
 
     # get all the results, including for multiple timelines in a single qp object
-    detector_name=None
-    reslist=[]
+    detector_name = None
+    reslist = []
     for fp in fplist:
-        go = fp.asic_list[asic_idx]
-        if not go.exist_timeline_data():continue
-        if detector_name is None:detector_name=go.detector_name
+        asicobj = fp.asic_list[asic_idx]
+        if asicobj is None: continue
+        if not asicobj.exist_timeline_data(): continue
+        if detector_name is None: detector_name = asicobj.detector_name
             
-        ntimelines=go.ntimelines()
+        ntimelines = asicobj.ntimelines()
         for idx in range(ntimelines):
-            res=go.plot_timeline(TES,timeline_index=idx,fit=True,xwin=False)
+            res = asicobj.plot_timeline(TES,timeline_index=idx,fit=True,xwin=False)
             reslist.append(res)
 
     plot_rt_analysis(reslist,xwin)

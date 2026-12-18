@@ -81,19 +81,20 @@ def sample_period(self,timeline_index=None):
 
     if 'NSAMPLES' in self.tdata[timeline_index].keys():
         self.nsamples = self.tdata[timeline_index]['NSAMPLES']
-        
-    if self.nsamples is None:
-        time_axis = self.timeline_computertime(timeline_index)
-        timeline_npts = len(time_axis)
-        if time_axis is None:  return None
-            
-        measured_sample_period = (time_axis[-1] - time_axis[0])/(timeline_npts-1)
-        self.nsamples = measured_sample_period
 
     if self.nsamples is None:
-        self.printmsg('WARNING!  No value for nsamples.  Assuming nsamples = 100',verbosity=1)
+        time_axis = self.timeline_computertime(timeline_index,recursion_prevention=True) # hack
+        if time_axis is None:
+            self.nsamples = None
+        else:
+            timeline_npts = len(time_axis)            
+            measured_sample_period = (time_axis[-1] - time_axis[0])/(timeline_npts-1)
+            self.nsamples = measured_sample_period
+
+    if self.nsamples is None:
+        self.printmsg('WARNING!  No value for nsamples.  Assuming nsamples = 100',verbosity=0)
         self.nsamples = 100
-    
+            
     npixels = self.NPIXELS_sampled
     if npixels is None: npixels = self.NPIXELS
     period = 1.0 / (2e6 / npixels / self.nsamples)
@@ -111,7 +112,7 @@ def timeline_npts(self):
     timeline_size = int(np.ceil(self.tinteg / sample_period))
     return timeline_size
 
-def timeline_computertime(self,timeline_index=None):
+def timeline_computertime(self,timeline_index=None,recursion_prevention=False):
     '''
     return the scientific time axis given by the computer date (not the GPS)
     '''
@@ -125,10 +126,24 @@ def timeline_computertime(self,timeline_index=None):
 
     if timeline_index is None: timeline_index = 0    
     if 'DATE-OBS' in self.tdata[timeline_index].keys():
+        if recursion_prevention: # hack
+            self.printmsg('ERROR! Cannot determine sampling period.')
+            return None
+                          
         timeline_date = self.tdata[timeline_index]['DATE-OBS']
-        if timeline_date is None: return None
-        utcoffset = t.timestamp() - utcfromtimestamp(t.timestamp()).timestamp()
-        timestamps = np.array( [(t.timestamp()+utcoffset) for t in timeline_date] )
+        if timeline_date is None:
+            self.printmsg('ERROR! No Computer Time.',verbosity=0)
+            return None
+        
+        sample_period = self.sample_period(timeline_index)
+        if sample_period is None:
+            self.printmsg('ERROR! No sampling period.')
+            return None
+
+        t0 = timeline_date.timestamp()
+        timeline_array = self.tdata[timeline_index]['TIMELINE']
+        npts = timeline_array.shape[1]
+        timestamps = t0 + sample_period*np.arange(npts,dtype=float)
         return timestamps
 
     self.printmsg('ERROR! No Computer Time.',verbosity=2)
@@ -144,7 +159,9 @@ def timeline_timeaxis(self,timeline_index=None,axistype='pps',gps_sample_offset=
     
     if not self.exist_timeline_data():return None
 
-    if gps_sample_offset is None: gps_sample_offset = self.default_gps_sample_offset
+    if gps_sample_offset is None:
+        self.assign_default_gps_sample_offset()
+        gps_sample_offset = self.default_gps_sample_offset
     
     computertime = self.timeline_computertime(timeline_index)
     t0 = computertime[0]

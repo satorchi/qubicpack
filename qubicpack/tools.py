@@ -1029,9 +1029,16 @@ def read_qubicpack_fits(self,h):
         self.temperature=None
 
     if 'END-OBS' in h[0].header.keys():
-        self.endobs=dt.datetime.strptime(h[0].header['END-OBS'],'%Y-%m-%d %H:%M:%S UTC').replace(tzinfo=TZUTC)
+        endobs = dt.datetime.strptime(h[0].header['END-OBS'],'%Y-%m-%d %H:%M:%S UTC').replace(tzinfo=TZUTC)
     else:
-        self.endobs=None
+        endobs = None
+
+    # 2026-12-18 15:32:47 there seems to be an inversion of the dates in the saved fits files from 2018
+    if endobs is not None and endobs<self.obsdate:
+        self.endobs = self.obsdate
+        obsdate = self.assign_obsdate(endobs)
+    else:
+        self.endobs = endobs
 
     if 'BIAS_MOD' in h[0].header.keys():
         self.bias_frequency=h[0].header['BIAS_MOD']

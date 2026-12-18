@@ -40,7 +40,11 @@ def exist_iv_data(self):
         return False
 
     biasphase = self.determine_bias_modulation()
-    if 'iperiod' not in biasphase.keys() or biasphase['iperiod']<1:
+    if 'iperiod' not in biasphase.keys():
+        self.printmsg('Insufficient data for I-V: No iperiod on biasphase',verbosity=1)
+        return False
+    
+    if biasphase['iperiod']<1:
         self.printmsg('Insufficient data:  No I-V data! iperiod=%s' % iperiod)
         return False
 

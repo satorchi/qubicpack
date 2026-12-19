@@ -340,8 +340,6 @@ def fitted_iv_curve(self,TES, Vtes=None):
     filterinfo = self.filterinfo(TES)
     if filterinfo is None:return None
 
-    offset = self.offset(TES)
-
     fit = filterinfo['fit']
     self.TES = TES # this is required for the "mixed" and "combined" models
     TESidx = TES - 1
@@ -350,17 +348,19 @@ def fitted_iv_curve(self,TES, Vtes=None):
         istart,iend = self.selected_iv_curve(TES)
         Vtes = self.timeline_Vtes[TESidx,istart:iend]
 
-    # polynomial fit
+    # use model polynomial or combined
     if 'fitfunction' not in fit.keys() or fit['fitfunction'].upper()=='POLYNOMIAL':
-        func = np.poly1d(fit['fitinfo'][0]) + offset
-        #func = np.poly1d(fit['fitinfo'][0])
+        # polynomial fit
+        func = np.poly1d(fit['fitinfo'][0])
         f = func(Vtes)
-        return Vtes,f
-
-    # combined polynomial fit
-    Vsuper,Vnormal,a0,a1,b0,b1,b2,b3,c0,c1 = fit['fitinfo'][0]
-    f = self.model_iv_combined(Vtes,Vsuper,Vnormal,a0,a1,b0,b1,b2,b3,c0,c1) + offset
-    #f = self.model_iv_combined(Vtes,Vsuper,Vnormal,a0,a1,b0,b1,b2,b3,c0,c1)
+    else:
+        # combined polynomial fit
+        Vsuper,Vnormal,a0,a1,b0,b1,b2,b3,c0,c1 = fit['fitinfo'][0]
+        f = self.model_iv_combined(Vtes,Vsuper,Vnormal,a0,a1,b0,b1,b2,b3,c0,c1)
+        
+    if self.timeline_conversion['use_iv_filter']:
+        offset = self.offset(TES)
+        f += offset
     return Vtes,f
 
 def filter_jumps(self,I,jumplimit=2.0):
@@ -1007,18 +1007,22 @@ def draw_iv(self,I,Vtes=None,colour='blue',axis=None,label=None):
     return
 
 def setup_plot_iv(self,TES,xwin=True):
-    ttl=str('QUBIC I-V curve for TES#%3i (%s)' % (TES,self.obsdate.strftime('%Y-%b-%d %H:%M UTC')))
+    ttl_list = ['QUBIC I-V curve for ASIC%2i, TES#%3i (%s)' % (TES,self.asic,self.obsdate.strftime('%Y-%b-%d %H:%M UTC'))]
     if self.temperature is None:
-        tempstr='unknown'
+        tempstr = 'unknown'
     else:
-        tempstr=str('%.0f mK' % (1000*self.temperature))
-    subttl=str('Array %s, ASIC #%i, Pixel #%i, Temperature %s' % (self.detector_name,self.asic,tes2pix(TES,self.asic),tempstr))
+        tempstr = '%.0f mK' % (1000*self.temperature)
+    ttl_list.append('Array %s, Temperature %s' % (self.detector_name,tempstr))
+    if self.timeline_conversion['use_iv_filter']:
+        ttl_list.append('physical units assigned using I-V fit parameters')
+    ttl = '\n'.join(ttl_list)
+    
     if xwin: plt.ion()
     else: plt.ioff()
     fig = plt.figure()
     ax = fig.add_axes((0.05,0.07,0.88,0.83))
     figure_window_title(fig,ttl)
-    fig.suptitle(ttl+'\n'+subttl,fontsize=12)
+    fig.suptitle(ttl,fontsize=12)
     ax.set_xlabel('V$_{TES}$ / V')
     ax.set_ylabel('Current  /  Amp')
     return fig,ax
@@ -1089,15 +1093,17 @@ def plot_iv(self,TES=None,multi=False,xwin=True,best=True):
     if fit['fitfunction'].upper()=='COMBINED':
         a0 = fit['fitinfo'][0][2]
         a1 = fit['fitinfo'][0][3]
-        # Isuper = self.model_iv_super(V,a0,a1)+self.offset(TES)
         Isuper = self.model_iv_super(V,a0,a1)
+        if self.timeline_conversion['use_iv_filter']:
+            Isuper += self.offset(TES)
         ax.plot(V,Isuper,linestyle='dashed',color='magenta',label='model superconducting region')
 
         # redefine Ibot as the intersection of the super/normal models.
         Vsupernormal = fit['supernormal']
         if isinstance(Vsupernormal,float):
-            #Ibot = self.model_iv_super(Vsupernormal,a0,a1)+self.offset(TES)
             Ibot = self.model_iv_super(Vsupernormal,a0,a1)
+            if self.timeline_conversion['use_iv_filter']:
+                Ibot += self.offset(TES)
 
         Vsuper = fit['Vsuper']
         Vnormal = fit['Vnormal']

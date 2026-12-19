@@ -165,7 +165,8 @@ def assign_physical_units(self,use_iv_filter=False):
     # we use the default for flipping if not determined by the I-V filter (see: assign_variables.py)
     # default offset=0
     # default R1adjust=1
-    if use_iv_filter:
+    self.timeline_conversion['use_iv_filter'] = use_iv_filter
+    if use_iv_filter:        
         offset_vector = self.offset()
         R1adjust_vector = self.R1adjust()
         flip_vector = self.flip_factor()

@@ -62,11 +62,11 @@ def Ites(self,TES,flip=None):
     return the TES current in Amps (not in microAmps)
     '''
     TESidx = TES - 1
-    if flip is not None:
-        Ites_ADU = self.timeline(TES)
-        Ites = self.ADU2I(Ites_ADU,flip=flip)
-    else:
-        Ites = self.timeline_Ites[TESidx,:]
+    if flip is None:
+        return self.timeline_Ites[TESidx,:]
+    
+    Ites_ADU = self.timeline(TES)
+    Ites = self.ADU2I(Ites_ADU,flip=flip)
     return Ites
 
 def Vtes(self,TES,flip=None):
@@ -74,11 +74,11 @@ def Vtes(self,TES,flip=None):
     return the Vtes
     '''
     TESidx = TES - 1
-    if flip is not None:
-        Ites = self.Ites(TES,flip=flip)
-        Vtes = self.Vbias2Vtes(self.timeline_vbias,Ites)
-    else:
-        Vtes = self.timeline_Vtes[TESidx]
+    if flip is None:
+        return self.timeline_Vtes[TESidx]
+        
+    Ites = self.Ites(TES,flip=flip)
+    Vtes = self.Vbias2Vtes(self.timeline_vbias,Ites)
     return Vtes
 
 def Ptes(self,TES,flip=None):

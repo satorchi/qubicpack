@@ -55,25 +55,6 @@ def Vbias2Vtes(self,Vbias,Ites):
     Vtes = self.Rshunt*(Vbias/self.Rbias-Ites)
     return Vtes
 
-def adjusted_iv(self,TES):
-    '''
-    return the adjusted I-V curve
-    NOTE: legacy naming.  This was originally part of the iv analysis
-    '''
-    self.printmsg('DEPRECATED! Do not run adjusted_iv().  Run assign_physical_units().',verbosity=0)
-    return None
-    
-    # offset = self.offset(TES)
-    # R1adjust = self.R1adjust(TES)
-    finfo = self.filterinfo(TES)
-    if finfo is None:
-        flip = None
-    else:
-        flip = finfo['flip']
-    self.assign_physical_units(flip=flip)
-    Iadjusted = self.timeline_Ites[TES_index(TES),:]
-    return Iadjusted
-
 
 ####### wrappers to return values from the physical units timeline array
 def Ites(self,TES,flip=None):

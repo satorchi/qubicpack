@@ -791,10 +791,11 @@ def model_iv_mixed(self,V,coeff0,coeff1,coeff2,coeff3):
     '''
     mixed region modeled with polynomial
 
-    We impose the condition that the turnover occurs at the intersection of the super and normal models
-    Turnover occurs when the tangent to the curve is zero (first derivative=0)
-    0 = coeff1*Vturnover + 2*coeff2*Vturnover + 3*coeff3*Vturnover**2
-    with the above we impose a relation between coeff3 and coeff2 and coeff1, knowing Vturnover
+    LEGACY: We do not do the following!
+       We impose the condition that the turnover occurs at the intersection of the super and normal models
+       Turnover occurs when the tangent to the curve is zero (first derivative=0)
+       0 = coeff1*Vturnover + 2*coeff2*Vturnover + 3*coeff3*Vturnover**2
+       with the above we impose a relation between coeff3 and coeff2 and coeff1, knowing Vturnover
     '''
     self.printmsg('DEBUG: call to model_iv_mixed()',verbosity=5)
 

@@ -100,7 +100,7 @@ def flip_factor(self,TES=None):
         # if no flip defined, return the default (see assign_variables)
         for TES_idx in range(self.NPIXELS):
             f = self.filtersummary[TES_idx]
-            if (f is not None) and ('flip' in f.keys()):
+            if (f is not None) and ('flip' in f.keys()) and (f['flip'] is not None):
                 if f['flip']:
                     flip_val = -1
                 else:
@@ -149,7 +149,7 @@ def assign_physical_units(self,use_iv_filter=False):
     self.timeline_conversion['use_iv_filter'] = use_iv_filter
     if use_iv_filter:        
         offset_vector = self.offset()
-        R1adjust_vector = self.R1adjust()
+        R1adjust_vector = 1/self.R1()
         flip_vector = self.flip_factor()
     else:
         offset_vector = np.zeros(self.NPIXELS,dtype=int)

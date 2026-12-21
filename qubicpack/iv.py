@@ -328,8 +328,8 @@ def draw_tangent(self,TES):
     xpts = [0.0,Vend]
     ypts = [I0,Iend]
     plt.plot(xpts,ypts,linestyle='dashed',color='green',label='model normal region')
-    
-    return I0
+    retval = {'I0':I0, 'Iend':Iend, 'Vend':Vend}
+    return retval
 
 def fitted_iv_curve(self,TES, Vtes=None):
     '''
@@ -341,7 +341,9 @@ def fitted_iv_curve(self,TES, Vtes=None):
     if filterinfo is None:return None
 
     fit = filterinfo['fit']
-    self.TES = TES # this is required for the "mixed" and "combined" models
+
+    # LEGACY: this is required for the "mixed" and "combined" models
+    # self.TES = TES 
     TESidx = TES - 1
 
     if Vtes is None:
@@ -358,9 +360,6 @@ def fitted_iv_curve(self,TES, Vtes=None):
         Vsuper,Vnormal,a0,a1,b0,b1,b2,b3,c0,c1 = fit['fitinfo'][0]
         f = self.model_iv_combined(Vtes,Vsuper,Vnormal,a0,a1,b0,b1,b2,b3,c0,c1)
         
-    if self.timeline_conversion['use_iv_filter']:
-        offset = self.offset(TES)
-        f += offset
     return Vtes,f
 
 def filter_jumps(self,I,jumplimit=2.0):
@@ -625,7 +624,7 @@ def combined_fit_parameters(self,fit):
     fit['R1'] = R1
     self.debugmsg('combined_fit_parameters (1): setting R1 to %.3f' % R1)
     
-    # find offset that puts current equal to max bias voltage (R=1 at Vtes=Vinfinity)
+    # find offset that puts current equal to max voltage (R=1 at Vtes=Vinfinity)
     Imax = self.model_iv_normal(self.Vinfinity,c0,c1)
     offset = self.Vinfinity-Imax
     fit['offset'] = offset
@@ -701,13 +700,16 @@ def do_combinedfit(self,TES,V,curve,Vsuper=None,Vnormal=None):
     (see model_iv_combined() below)
     '''
     self.debugmsg('calling do_combinedfit: ASIC%02i, TES%03i' % (self.asic,TES))
+
     # dictionary for return
-    fit={}
+    fit = {}
 
     '''
-    self.TES=TES # required for model_iv_combined()
+    # LEGACY: required for model_iv_combined()
+    self.TES=TES 
     Vturnover=self.turnover(TES)
     '''
+    
     npts = len(V)
     Vmax = max(V)
     Vmin = min(V)
@@ -797,11 +799,10 @@ def model_iv_mixed(self,V,coeff0,coeff1,coeff2,coeff3):
        0 = coeff1*Vturnover + 2*coeff2*Vturnover + 3*coeff3*Vturnover**2
        with the above we impose a relation between coeff3 and coeff2 and coeff1, knowing Vturnover
     '''
-    self.printmsg('DEBUG: call to model_iv_mixed()',verbosity=5)
-
-    # Vturnover sneaks in via a class variable.  self.TES should be assigned in fit_iv()
+    # LEGACY: Vturnover sneaks in via a class variable.  self.TES should be assigned in fit_iv()
     #Vturnover=self.turnover(self.TES)
     
+    self.printmsg('DEBUG: call to model_iv_mixed()',verbosity=5)
     #coeff3 = - (coeff1 + 2*coeff2*Vturnover)/(3*Vturnover**2)
     I=coeff0 + coeff1*V + coeff2*V**2 + coeff3*V**3
     return I
@@ -868,20 +869,21 @@ def fit_iv(self,TES,
     '''
     if R1adjust is None: R1adjust = 1.0
     if fitfunction is None: fitfunction = 'COMBINED'
-    if flip is None: flip = True # new default: 2026-12-13 14:47:09
+    #if flip is None: flip = True # new default: 2026-12-13 14:47:09
     
     if not self.exist_iv_data():return None
 
     debugmsg_prefix = '%s ASIC%02i,TES%03i' % (self.dataset_name,self.asic,TES)
     self.debugmsg('%s calling fit_iv with Vsuper,Vnormal = %s, %s' % (debugmsg_prefix,str(Vsuper),str(Vnormal)))
-    self.TES = TES # we need this global variable for the "mixed model".  see above in model_iv_mixed().
-    TES_idx = TES_index(TES)
+    # LEGACY: we need this global variable for the "mixed model".  see above in model_iv_mixed().
+    # self.TES = TES 
+    # TES_idx = TES_index(TES)
     self.debugmsg('%s fit_iv() : R1adjust=%f' % (debugmsg_prefix,R1adjust))
     override_istart = istart
     override_iend = iend
     
-    # return is a dictionary with various info
-    fit={}
+    # return a dictionary with various info
+    fit = {}
     fit['TES'] = TES
     fit['fitfunction'] = fitfunction.upper()
     fit['flip'] = flip
@@ -995,7 +997,7 @@ def draw_iv(self,I,Vtes=None,colour='blue',axis=None,label=None):
     '''
     draw an individual I-V curve
     '''
-    if Vtes is None: return
+    if Vtes is None: return None
     if axis is None: axis = plt.gca()
     # if self.cycle_vbias:
     #     # plot down and up voltage with different linestyles
@@ -1003,9 +1005,10 @@ def draw_iv(self,I,Vtes=None,colour='blue',axis=None,label=None):
     #     axis.plot(Vtes[0:mid],I[0:mid],linestyle='solid', color=colour)
     #     axis.plot(Vtes[mid:-1], I[mid:-1], linestyle='dashed',color=colour)
     #     return
-    
+
+    info = {'Vtes':Vtes, 'Ites':I}
     axis.plot(Vtes,I,color=colour)
-    return
+    return info
 
 def setup_plot_iv(self,TES,xwin=True):
     ttl_list = ['QUBIC I-V curve for ASIC%2i, TES#%3i (%s)' % (TES,self.asic,self.obsdate.strftime('%Y-%b-%d %H:%M UTC'))]
@@ -1038,7 +1041,7 @@ def oplot_iv(self,TES,label=None,best=True,axis=None):
     self.debugmsg('oplot_iv() shapes of Ites, Vtes: %s, %s' % (Ites.shape,Vtes.shape))
     return self.draw_iv(Ites,Vtes=Vtes,label=label,axis=axis)
 
-def plot_iv(self,TES=None,multi=False,xwin=True,best=True):
+def plot_iv(self,TES=None,multi=False,xwin=True,best=True,shift_model=False):
     '''
     plot the I-V curve.
       keywords:
@@ -1047,14 +1050,13 @@ def plot_iv(self,TES=None,multi=False,xwin=True,best=True):
         xwin: plot to the screen (or not)
         best: plot only the "best" curve if there are multiple I-V curves
     '''
-    filterinfo=self.filterinfo(TES)
+    filterinfo = self.filterinfo(TES)
     if filterinfo is None:return None
     
     if multi or TES is None: return self.plot_iv_multi()
 
     retval = {}
     self.debugmsg('plotting I-V curve for TES %i' % TES)
-    self.TES = TES
     TES_idx = TES_index(TES)
     fit = filterinfo['fit']
     
@@ -1066,53 +1068,69 @@ def plot_iv(self,TES=None,multi=False,xwin=True,best=True):
         fit['fitfunction'] = 'POLYNOMIAL'
     txt = 'fit function = %s' % fit['fitfunction']
     
-    # normalize the Current so that R=1 Ohm at the highest Voffset
     offset = self.offset(TES)
     txt += '\noffset=%.4e' % offset
-    Ites = self.Ites(TES)
-    Itop = max(Ites)
-    Ibot = min(Ites)
-    Irange = Itop-Ibot
-    I_plot_window = [Ibot-0.5*Irange,Itop+0.1*Irange]
-    ax.set_ylim(I_plot_window)
-    Vturnover = self.turnover(TES)
-    self.oplot_iv(TES,axis=ax,best=best)
-        
-    # draw a line tangent to the fit at the highest Vbias
-    # I0 here is the current extrapolated to Vbias=0
-    I0 = self.draw_tangent(TES)
-    
+
     R1 = self.R1(TES)
     if R1 is not None: txt += '\ndynamic normal resistance:  R$_1$=%.4f $\\Omega$' % R1
 
+    
+    oplot_info = self.oplot_iv(TES,axis=ax,best=best)
+    Ibot = min(oplot_info['Ites'])
+    Itop = max(oplot_info['Ites'])
+    Irange = Itop-Ibot
+    I_plot_window = [Ibot-0.5*Irange,Itop+0.1*Irange]
+    ax.set_ylim(I_plot_window)
+
+    Vturnover = self.turnover(TES)
+    Iturnover = self.Iturnover(TES)
+        
+    # draw a line tangent to the fit at the highest Vbias
+    # I0 here is the current extrapolated to Vbias=0
+    tangent_info = self.draw_tangent(TES)
+    
+
     # draw a fit to the I-V curve
     txt += '\nfit residual: %.4e' % filterinfo['residual']
-    V,f = self.fitted_iv_curve(TES)
-    ax.plot(V,f,linestyle='dashed',color='red',label='model')
+    Vmodel,Imodel = self.fitted_iv_curve(TES)
+
+    # shift model to match Iturnover.
+    # This is necessary if we run the fit multiple times, using the output from the previous fit to adjust the physical units
+    # which is not a good idea.  It's artificially adjusting the detector response and doesn't give an accurate measurement.
+    # (note added 2026-12-21 14:49:40)
+    model_offset = None
+    if self.timeline_conversion['use_iv_filter']:        
+        model_offset = offset
+    if shift_model:
+        model_offset = Ibot - min(Imodel)
+    if model_offset is not None:
+        self.printmsg('model offset = %.2e' % model_offset,verbosity=2)
+        Imodel += model_offset
+    ax.plot(Vmodel,Imodel,linestyle='dashed',color='red',label='model')
 
     # draw the curve fitting the super conducting region
     if fit['fitfunction'].upper()=='COMBINED':
         a0 = fit['fitinfo'][0][2]
         a1 = fit['fitinfo'][0][3]
-        Isuper = self.model_iv_super(V,a0,a1)
-        if self.timeline_conversion['use_iv_filter']:
-            Isuper += self.offset(TES)
-        ax.plot(V,Isuper,linestyle='dashed',color='magenta',label='model superconducting region')
+        Isuper = self.model_iv_super(Vmodel,a0,a1)
+        if model_offset is not None:
+            Isuper += model_offset
+        ax.plot(Vmodel,Isuper,linestyle='dashed',color='magenta',label='model superconducting region')
 
         # redefine Ibot as the intersection of the super/normal models.
         Vsupernormal = fit['supernormal']
         if isinstance(Vsupernormal,float):
             Ibot = self.model_iv_super(Vsupernormal,a0,a1)
-            if self.timeline_conversion['use_iv_filter']:
-                Ibot += self.offset(TES)
+            if model_offset is not None:
+                Ibot += model_offset
 
         Vsuper = fit['Vsuper']
         Vnormal = fit['Vnormal']
-        ax.plot([Vsuper,Vsuper],[Ibot,Itop],linestyle='dashed',color='cyan')
+        ax.axvline(Vsuper,linestyle='dashed',color='cyan')
         plt.text(Vsuper,Itop,'Superconducting  \nregion  ',ha='right',va='top',fontsize=12)
-        ax.plot([Vnormal,Vnormal],[Ibot,Itop],linestyle='dashed',color='cyan')
+        ax.axvline(Vnormal,linestyle='dashed',color='cyan')
         plt.text(Vnormal,Itop,'  Normal\n  region',ha='left',va='top',fontsize=12)
-        ax.plot([Vsupernormal,Vsupernormal],[Ibot,Itop],linestyle='dashed',color='cyan')
+        ax.axvline(Vsupernormal,linestyle='dotted',color='lightgreen')
 
     # draw vertical lines to show the range used for the fit
     if 'fit range' in fit.keys():
@@ -1121,15 +1139,15 @@ def plot_iv(self,TES=None,multi=False,xwin=True,best=True):
         Vtes = self.timeline_Vtes[TES_idx,istart:iend]
         fit_vstart = Vtes[fit_istart]
         fit_vend = Vtes[fit_iend]
-        ax.plot([fit_vstart,fit_vstart],[Ibot,Itop],color='red',linestyle='dashed')
-        ax.plot([fit_vend,fit_vend],[Ibot,Itop],color='red',linestyle='dashed')
+        ax.axvline(fit_vstart,color='red',linestyle='dashed')
+        ax.axvline(fit_vend,color='red',linestyle='dashed')
     
 
     # note the turnover point
     if Vturnover is None:
         txt += '\nNo turnover!'
     else:
-        ax.plot([Vturnover,Vturnover],[Ibot,Itop],linestyle='dashed',color='green')
+        ax.axvline(Vturnover,linestyle='dashed',color='green')
         txt += '\nVturnover=%.2f$\\mu$V' % (Vturnover*1e6)
         # Iturnover is the current at Vturnover
         if 'Iturnover' in fit.keys():
@@ -1796,11 +1814,13 @@ def filter_iv(self,TES,
     if rel_amplitude_limit is None: rel_amplitude_limit = 0.1e-06
     if bias_margin is None: bias_margin = 0.0
     if fitfunction is None: fitfunction = 'COMBINED'
-    if flip is None: flip = True # new default: 2026-12-13 14:48:17
+    # take flip default from self.timeline_conversion
+    #if flip is None: flip = True # new default: 2026-12-13 14:48:17
     if ignore_turnover is None: ignore_turnover = False
-    
-    self.TES = TES # in case we use the model which requires known Vturnover (see fit_iv)
-    TES_idx = TES_index(TES)
+
+    # LEGACY:  in case we use the model which requires known Vturnover (see fit_iv)
+    # self.TES = TES 
+    # TES_idx = TES_index(TES)
 
     # reset the filterinfo to avoid confusion regarding offset used in Ites and Vtes
     self.assign_filterinfo(TES,None)
